@@ -2316,6 +2316,8 @@ function renderLists() {
     : `<li><div class="meta"><div class="sub">Kayıtlı şekil yok</div></div></li>`;
 }
 
+let infoReqId = 0;
+
 async function updateInfo(lat, lon, opts = {}) {
   lastFocus = { lat, lon };
   const mgrs = toMgrs(lat, lon);
@@ -2330,8 +2332,11 @@ async function updateInfo(lat, lon, opts = {}) {
     $("#infoSlope").textContent = "—";
     return;
   }
+  const req = ++infoReqId;
   try {
     const { elev, slope } = await getSlopeNear(lat, lon);
+    // Eski istekler + konumunu ezmesin
+    if (req !== infoReqId) return;
     if (elev != null) $("#infoElev").textContent = `${Math.round(elev)} m`;
     if (slope != null) $("#infoSlope").textContent = `%${slope.toFixed(1)}`;
   } catch (_) {}
@@ -2415,7 +2420,6 @@ function startGps() {
       const { latitude: lat, longitude: lon, accuracy: acc, altitude: alt } = pos.coords;
       lastGps = { lat, lon, acc, alt };
       $("#infoAcc").textContent = acc != null ? `±${Math.round(acc)} m (GPS)` : "—";
-      if (alt != null) $("#infoElev").textContent = `${Math.round(alt)} m (GPS)`;
       if (!gpsMarker) {
         gpsMarker = L.circleMarker([lat, lon], {
           radius: 8,
@@ -2463,8 +2467,7 @@ function goToLocation() {
         }
       }
       $("#infoAcc").textContent = acc != null ? `±${Math.round(acc)} m (GPS)` : "—";
-      if (alt != null) $("#infoElev").textContent = `${Math.round(alt)} m (GPS)`;
-      updateInfo(lat, lon);
+      updateInfo(lat, lon, { fromMap: true });
       toast("Konum ortalandı");
     },
     () => toast("Konum alınamadı"),
