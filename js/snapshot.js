@@ -332,10 +332,13 @@ function drawInfoBox(ctx, lines, wind, bearing) {
  * hud: { lines:[{text,color,bold,wind}], wind:{dir}, bearing, metersPerPx, crosshair }
  */
 function drawHud(ctx, w, h, hud) {
-  if (hud.crosshair !== false) drawCrosshair(ctx, w, h);
-  drawNorth(ctx, w, hud.bearing || 0);
-  drawScale(ctx, w, h, hud.metersPerPx);
-  if (hud.lines?.length) drawInfoBox(ctx, hud.lines, hud.wind, hud.bearing || 0);
+  // Ölçek / kuzey / artı sadece istenirse (Katmanlar → Fotoğrafa ölçek ve kuzey)
+  if (hud.mapInfo) {
+    drawCrosshair(ctx, w, h);
+    drawNorth(ctx, w, hud.bearing || 0);
+    drawScale(ctx, w, h, hud.metersPerPx);
+  }
+  if (hud.showInfo && hud.lines?.length) drawInfoBox(ctx, hud.lines, hud.wind, hud.bearing || 0);
 }
 
 function metersPerPx2d(map) {

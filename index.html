@@ -41,10 +41,6 @@
         <span class="north-needle" id="northNeedle">⬆</span>
         <span class="north-label">K</span>
       </button>
-      <button type="button" class="wind-badge" id="windBadge" hidden title="Rüzgar">
-        <span class="wind-arrow" id="windArrow" aria-hidden="true">↑</span>
-        <span id="windText">—</span>
-      </button>
       <div class="pitch-fabs" id="pitchFabs" hidden>
         <button type="button" class="pitch-fab" id="btnPitchUp" title="Daha eğik" aria-label="Eğimi artır">︽</button>
         <button type="button" class="pitch-fab" id="btnPitchDown" title="Daha düz" aria-label="Eğimi azalt">︾</button>
@@ -62,6 +58,7 @@
     <button type="button" class="locate-fab" id="btnLocate" title="Konumu ortala" aria-label="Konum">⌖</button>
 
     <div class="draw-bar" id="drawBar" hidden>
+      <button type="button" class="btn" id="btnDrawClose" title="Kalemden çık">✕ Çık</button>
       <button type="button" class="btn" id="btnDrawUndo">Geri</button>
       <button type="button" class="btn danger" id="btnDrawClear">Temizle</button>
       <button type="button" class="btn accent" id="btnDrawSave">Kaydet</button>
@@ -147,6 +144,14 @@
       <button type="button" class="layer-item" id="btnGrid" aria-pressed="false">
         <span class="layer-item-title">MGRS / UTM ızgara</span>
         <span class="layer-item-desc">1 km · 10 km · 100 km kareler (zoom’a göre)</span>
+      </button>
+      <button type="button" class="layer-item" id="btnLabels" aria-pressed="false">
+        <span class="layer-item-title">Etiketler</span>
+        <span class="layer-item-desc">Haritada isim, mesafe, alan, uzunluk yazıları</span>
+      </button>
+      <button type="button" class="layer-item" id="btnPhotoInfo" aria-pressed="false">
+        <span class="layer-item-title">Fotoğrafa ölçek ve kuzey</span>
+        <span class="layer-item-desc">Fotoğrafa ölçek çubuğu, kuzey oku ve artı işareti ekle</span>
       </button>
     </div>
   </div>

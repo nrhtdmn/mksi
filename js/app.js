@@ -562,6 +562,15 @@ function exitDrawMode(clearStrokes = true) {
   drawMultiTouch = false;
   $("#drawBar").hidden = true;
   resetMapInteractions();
+  autoHideChromeForDraw(false);
+}
+
+function closeDrawTool() {
+  exitDrawMode(true);
+  clearTemp();
+  activeTool = null;
+  clearToolHighlight();
+  setModeBanner("");
 }
 
 function setTool(name) {
@@ -622,6 +631,7 @@ function setTool(name) {
   } else if (name === "draw") {
     enterDrawInteractions();
     $("#drawBar").hidden = false;
+    autoHideChromeForDraw(true);
     setModeBanner("Kalem: tek parmak çiz, iki parmak gez");
     toast("Tek parmak: çiz · İki parmak: gez");
   } else if (name === "weather") {
@@ -1143,10 +1153,7 @@ function enable3dView() {
       scheduleWeather();
     });
     map3d.on("pitchend", () => persist());
-    map3d.on("rotate", () => {
-      syncNorthNeedle();
-      syncWindBadge();
-    });
+    map3d.on("rotate", syncNorthNeedle);
     map3d.on("click", (e) => {
       if (e.originalEvent?.defaultPrevented) return;
       if (!map3d.getLayer("mksi-points-circle")) return;
@@ -1167,7 +1174,6 @@ function enable3dView() {
   state.settings.view3d = true;
   syncLayerUi();
   syncNorthNeedle();
-  syncWindBadge();
   setTimeout(() => map3d?.resize(), 100);
   persist();
   toast("3D: iki parmakla eğ / çevir");
@@ -1269,7 +1275,7 @@ async function takeScreenshot() {
   toast("Fotoğraf hazırlanıyor…");
   const dpr = window.devicePixelRatio || 1;
   const scale = Math.min(4, Math.max(2, Math.ceil(dpr * 1.5)));
-  const hud = screenshotHud();
+  const hud = { ...screenshotHud(), mapInfo: !!state.settings.photoInfo };
   try {
     let canvas;
     let tag = "";
@@ -1456,7 +1462,9 @@ function askName(defaultName, cb) {
   setTimeout(() => $("#nameInput").focus(), 200);
 }
 
-function addMapLabel(layer, lat, lon, html, multi = false) {
+function addMapLabel(layer, lat, lon, html, multi = false, force = false) {
+  // Etiketler (isim, mesafe, alan…) sadece Katmanlar → Etiketler açıksa gösterilir
+  if (!force && !state.settings.showLabels) return null;
   const icon = L.divIcon({
     className: "map-label-icon",
     html: `<div class="map-label${multi ? " multi" : ""}">${html}</div>`,
@@ -1482,9 +1490,7 @@ function centroid(pts) {
 
 function labelLine(layer, a, b, dist, mil, name) {
   const m = mid(a, b);
-  const nameHtml = name
-    ? `<span class="name">${escapeHtml(name)}</span>`
-    : "";
+  const nameHtml = name ? `<span class="name">${escapeHtml(name)}</span>` : "";
   addMapLabel(
     layer,
     m.lat,
@@ -1496,9 +1502,7 @@ function labelLine(layer, a, b, dist, mil, name) {
 
 function labelCircleShape(layer, lat, lon, radius, name) {
   const edge = destination(lat, lon, 1600, radius);
-  const nameHtml = name
-    ? `<span class="name">${escapeHtml(name)}</span>`
-    : "";
+  const nameHtml = name ? `<span class="name">${escapeHtml(name)}</span>` : "";
   addMapLabel(
     layer,
     edge.lat,
@@ -1513,9 +1517,7 @@ function labelArcShape(layer, lat, lon, mainMil, dist, left, right, startMil, en
   const leftPt = destination(lat, lon, startMil, dist);
   const rightPt = destination(lat, lon, endMil, dist);
   const midRay = mid({ lat, lon }, midPt);
-  const nameHtml = name
-    ? `<span class="name">${escapeHtml(name)}</span>`
-    : "";
+  const nameHtml = name ? `<span class="name">${escapeHtml(name)}</span>` : "";
   addMapLabel(
     layer,
     midRay.lat,
@@ -1541,9 +1543,7 @@ function labelArcShape(layer, lat, lon, mainMil, dist, left, right, startMil, en
 
 function labelAreaShape(layer, pts, area, name) {
   const c = centroid(pts);
-  const nameHtml = name
-    ? `<span class="name">${escapeHtml(name)}</span>`
-    : "";
+  const nameHtml = name ? `<span class="name">${escapeHtml(name)}</span>` : "";
   addMapLabel(
     layer,
     c.lat,
@@ -1630,7 +1630,6 @@ function initMap() {
   });
   map.on("rotate", () => {
     syncNorthNeedle();
-    syncWindBadge();
     clearTimeout(rotatePersistTimer);
     rotatePersistTimer = setTimeout(() => persist(), 400);
   });
@@ -1691,11 +1690,16 @@ function syncLayerUi(name = state.settings.layer) {
   $$("#layerList .layer-item").forEach((b) =>
     b.classList.toggle("active", b.dataset.layer === name)
   );
-  const grid = $("#btnGrid");
-  if (grid) {
-    grid.classList.toggle("active", !!state.settings.grid);
-    grid.setAttribute("aria-pressed", state.settings.grid ? "true" : "false");
-  }
+  [
+    ["#btnGrid", "grid"],
+    ["#btnLabels", "showLabels"],
+    ["#btnPhotoInfo", "photoInfo"],
+  ].forEach(([sel, key]) => {
+    const b = $(sel);
+    if (!b) return;
+    b.classList.toggle("active", !!state.settings[key]);
+    b.setAttribute("aria-pressed", state.settings[key] ? "true" : "false");
+  });
   const on = !!state.settings.view3d;
   ["#btnView3d", "#btnView3dTop"].forEach((sel) => {
     const el = $(sel);
@@ -2225,6 +2229,7 @@ function saveDrawStrokes() {
     $("#drawBar").hidden = true;
     activeTool = null;
     resetMapInteractions();
+    autoHideChromeForDraw(false);
     clearToolHighlight();
     setModeBanner("");
     renderSaved();
@@ -2522,7 +2527,6 @@ function addShapeToLayer(sh, layer) {
     ).addTo(layer);
     const c = sh.center || centroid(sh.pts);
     const label =
-      (name ? `<span class="name">${escapeHtml(name)}</span>` : "") +
       `<span class="hl">${escapeHtml(sh.ozet || "")}</span>` +
       (sh.alan ? `<br/>${escapeHtml(String(sh.alan))} m²` : "");
     addMapLabel(layer, c.lat, c.lon, label, true);
@@ -2734,23 +2738,6 @@ function windText(w, short = false) {
   );
 }
 
-function syncWindBadge() {
-  const badge = $("#windBadge");
-  if (!badge) return;
-  const wi = windInfo(lastWeather);
-  if (!wi) {
-    badge.hidden = true;
-    return;
-  }
-  badge.hidden = false;
-  let bearing = 0;
-  if (view3dActive()) bearing = map3d.getBearing() || 0;
-  else if (map && typeof map.getBearing === "function") bearing = map.getBearing() || 0;
-  $("#windArrow").style.transform = `rotate(${wi.to - bearing}deg)`;
-  $("#windText").textContent = `${wi.speed} m/s ${wi.fromName}`;
-  badge.title = windText(lastWeather);
-}
-
 function renderWeatherStrip(w) {
   if (!w) return;
   const sun = w.sunrise && w.sunset ? ` · ☀ ${w.sunrise}–${w.sunset}` : "";
@@ -2769,7 +2756,6 @@ async function refreshWeather(opts = {}) {
   }
   lastWeather = w;
   renderWeatherStrip(w);
-  syncWindBadge();
   if (!opts.quiet) toast(`Rüzgar: ${windText(w, true)}`);
   return w;
 }
@@ -3009,7 +2995,7 @@ function finishTrackSave() {
     tempLayer,
     midPt.lat,
     midPt.lon,
-    `<span class="name">İz</span><span class="hl">${fmtDist(dist)}</span>`,
+    `<span class="hl">${fmtDist(dist)}</span>`,
     true
   );
   pendingShape = {
@@ -3065,7 +3051,7 @@ function openQuickMenu({ lat, lon, name }) {
   openSheet("#sheetQuick");
 }
 
-function applyChromeHidden(hidden) {
+function applyChromeHidden(hidden, remember = true) {
   const app = $("#app");
   const topBtn = $("#btnChromeToggle");
   const on = !!hidden;
@@ -3074,14 +3060,29 @@ function applyChromeHidden(hidden) {
     topBtn.textContent = on ? "Göster" : "Gizle";
     topBtn.title = on ? "Alt menüyü göster" : "Alt menüyü gizle";
   }
-  state.settings.chromeHidden = on;
+  if (remember) state.settings.chromeHidden = on;
   setTimeout(() => {
     map?.invalidateSize();
     map3d?.resize();
   }, 80);
 }
 
+/** Kalem açılınca alt menüyü geçici gizle, kalemden çıkınca geri getir */
+let chromeAutoHidden = false;
+function autoHideChromeForDraw(on) {
+  if (on) {
+    if (!$("#app").classList.contains("chrome-hidden")) {
+      chromeAutoHidden = true;
+      applyChromeHidden(true, false);
+    }
+  } else if (chromeAutoHidden) {
+    chromeAutoHidden = false;
+    applyChromeHidden(false, false);
+  }
+}
+
 function toggleChrome() {
+  chromeAutoHidden = false;
   const next = !$("#app").classList.contains("chrome-hidden");
   applyChromeHidden(next);
   persist();
@@ -3445,7 +3446,7 @@ function syncGrid() {
     }
     L.polyline(pts, opts).addTo(gridLayer);
     const lp = fromUtm(zone, hemi, e, Math.round(cu.northing / step) * step + step / 2);
-    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(e)}</span>`);
+    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(e)}</span>`, false, true);
   }
   for (let n = minN; n <= maxN; n += step) {
     const pts = [];
@@ -3455,7 +3456,7 @@ function syncGrid() {
     }
     L.polyline(pts, opts).addTo(gridLayer);
     const lp = fromUtm(zone, hemi, Math.round(cu.easting / step) * step + step / 2, n);
-    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(n)}</span>`);
+    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(n)}</span>`, false, true);
   }
 }
 
@@ -3839,6 +3840,19 @@ function bindUi() {
   $("#btnCompass")?.addEventListener("click", () => startCompass(null).then(() => toast("Pusula açıldı")));
   $("#btnCompassFollow")?.addEventListener("click", () => startCompass(!compassFollow));
   $("#btnGrid")?.addEventListener("click", toggleGrid);
+  $("#btnLabels")?.addEventListener("click", () => {
+    state.settings.showLabels = !state.settings.showLabels;
+    renderSaved();
+    syncLayerUi();
+    persist();
+    toast(state.settings.showLabels ? "Etiketler açık" : "Etiketler kapalı");
+  });
+  $("#btnPhotoInfo")?.addEventListener("click", () => {
+    state.settings.photoInfo = !state.settings.photoInfo;
+    syncLayerUi();
+    persist();
+    toast(state.settings.photoInfo ? "Fotoğrafa ölçek ve kuzey eklenecek" : "Fotoğraf sade");
+  });
 
   // Projeksiyon
   $("#btnProjPreview")?.addEventListener("click", () => doProjection(false));
@@ -3856,10 +3870,6 @@ function bindUi() {
   $("#btnExportGpx")?.addEventListener("click", () => exportGeo("gpx"));
   $("#btnExportKml")?.addEventListener("click", () => exportGeo("kml"));
 
-  // Rüzgar rozeti
-  $("#windBadge")?.addEventListener("click", () => {
-    if (lastWeather) toast(`Rüzgar: ${windText(lastWeather)}`, 5000);
-  });
 
   $("#measureMode").addEventListener("change", () => {
     $("#measureSavedFields").classList.toggle("hidden", $("#measureMode").value !== "saved");
@@ -4067,6 +4077,7 @@ function bindUi() {
   });
 
   $("#btnDrawUndo").addEventListener("click", undoDrawStroke);
+  $("#btnDrawClose")?.addEventListener("click", closeDrawTool);
   $("#btnDrawClear").addEventListener("click", clearDrawStrokes);
   $("#btnDrawSave").addEventListener("click", saveDrawStrokes);
 
