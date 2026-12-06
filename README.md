@@ -8,9 +8,15 @@ Mobil kullanım için GitHub Pages üzerinde çalışan, offline destekli harita
 - Konum, MGRS, doğruluk, rakım, eğim, hava durumu
 - Mesafe / istikamet (6400’lük milyem), daire, kavis (sağ/sol yan hudut göreli)
 - Alan ölçümü (alan + çevre), kalem çizimi (toplam uzunluk), isimli nokta kaydı
-- Çok noktalı mesafe: “Bitir”e basılana kadar nokta eklenir; bölüm bölüm ve toplam mesafe
-- Rüzgar: hız, hamle, geldiği/estiği yön (derece + milyem + rüzgar adı), haritada rüzgar oku; gün doğumu/batımı
-- Fotoğraf (2D ve 3D): karolar, şekiller, yazılar, GPS, artı, kuzey oku, ölçek, rüzgar ve bilgi kutusu dahil
+- Çok noktalı mesafe ve istikamet: “Bitir”e basılana kadar nokta eklenir; canlı açı/mesafe göstergesi;
+  milyem + mesafe yazarak nokta/köşe ekleme (örn. 500 m, 6400 mil)
+- Rüzgar: hız, hamle, geldiği/estiği yön (derece + milyem + rüzgar adı); gün doğumu/batımı
+- Fotoğraf (2D ve 3D): haritada görünen her şey; ölçek/kuzey isteğe bağlı
+- Etiketler (isim, uzunluk) isteğe bağlı; işlem sırasında menü otomatik gizlenir
+- Araçlar menüsü: parsel sorgu, ileri/geri kestirme, görüş alanı (ana istikamet + sol/sağ yan
+  milyem + menzil ile kavis; görünen yeşil, ölü bölge kırmızı), görüş hattı (tek hedef, profil),
+  koordinat çevirici (MGRS / enlem-boylam / DMS / UTM), yakınlık alarmı (titreşim),
+  gece modu (kırmızı ışık), konum paylaşma
 - AlpineQuest tarzı: GPX/KML dışa aktarım, GPX/KML/GeoJSON içe aktarım, rakım profili, hedefe git
   (canlı mesafe/istikamet), pusula ve pusula modu, MGRS/UTM ızgara, nokta projeksiyonu,
   DMS/UTM koordinatlar, iz istatistikleri (süre, hız, tırmanış), GPS hız/yön

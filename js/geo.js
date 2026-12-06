@@ -135,6 +135,78 @@ export function slopePercent(centerElev, samples) {
   return max;
 }
 
+/**
+ * İki noktadan verilen istikametlerin (derece) kesişimi — büyük daire.
+ * Kesişim yoksa / belirsizse null.
+ */
+export function intersection(p1, brng1, p2, brng2) {
+  const φ1 = deg2rad(p1.lat);
+  const λ1 = deg2rad(p1.lon);
+  const φ2 = deg2rad(p2.lat);
+  const λ2 = deg2rad(p2.lon);
+  const θ13 = deg2rad(brng1);
+  const θ23 = deg2rad(brng2);
+  const Δφ = φ2 - φ1;
+  const Δλ = λ2 - λ1;
+  const δ12 =
+    2 * Math.asin(Math.sqrt(Math.sin(Δφ / 2) ** 2 + Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2));
+  if (Math.abs(δ12) < Number.EPSILON) return null;
+  const cosθa = (Math.sin(φ2) - Math.sin(φ1) * Math.cos(δ12)) / (Math.sin(δ12) * Math.cos(φ1));
+  const cosθb = (Math.sin(φ1) - Math.sin(φ2) * Math.cos(δ12)) / (Math.sin(δ12) * Math.cos(φ2));
+  const θa = Math.acos(Math.min(Math.max(cosθa, -1), 1));
+  const θb = Math.acos(Math.min(Math.max(cosθb, -1), 1));
+  const θ12 = Math.sin(λ2 - λ1) > 0 ? θa : 2 * Math.PI - θa;
+  const θ21 = Math.sin(λ2 - λ1) > 0 ? 2 * Math.PI - θb : θb;
+  const α1 = θ13 - θ12;
+  const α2 = θ21 - θ23;
+  if (Math.sin(α1) === 0 && Math.sin(α2) === 0) return null;
+  if (Math.sin(α1) * Math.sin(α2) < 0) return null; // ışınlar ayrılıyor
+  const cosα3 = -Math.cos(α1) * Math.cos(α2) + Math.sin(α1) * Math.sin(α2) * Math.cos(δ12);
+  const δ13 = Math.atan2(
+    Math.sin(δ12) * Math.sin(α1) * Math.sin(α2),
+    Math.cos(α2) + Math.cos(α1) * cosα3
+  );
+  const φ3 = Math.asin(
+    Math.min(Math.max(Math.sin(φ1) * Math.cos(δ13) + Math.cos(φ1) * Math.sin(δ13) * Math.cos(θ13), -1), 1)
+  );
+  const Δλ13 = Math.atan2(
+    Math.sin(θ13) * Math.sin(δ13) * Math.cos(φ1),
+    Math.cos(δ13) - Math.sin(φ1) * Math.sin(φ3)
+  );
+  return { lat: rad2deg(φ3), lon: ((rad2deg(λ1 + Δλ13) + 540) % 360) - 180 };
+}
+
+/** "39°55'12"K 32°51'00"D" / "39 55 12 N 32 51 0 E" → {lat, lon} ya da null */
+export function parseDms(text) {
+  const re = /(\d{1,3})\s*[°º:\s]\s*(\d{1,2})\s*['’′:\s]\s*(\d{1,2}(?:[.,]\d+)?)\s*["”″]?\s*([NSEWKGDB])/gi;
+  let lat = null;
+  let lon = null;
+  let m;
+  while ((m = re.exec(String(text || "")))) {
+    const v = Number(m[1]) + Number(m[2]) / 60 + Number(m[3].replace(",", ".")) / 3600;
+    const h = m[4].toUpperCase();
+    if (h === "N" || h === "K") lat = v;
+    else if (h === "S" || h === "G") lat = -v;
+    else if (h === "E" || h === "D") lon = v;
+    else if (h === "W" || h === "B") lon = -v;
+  }
+  return lat != null && lon != null ? { lat, lon } : null;
+}
+
+/** "36S 487181 4418888" / "36N 487181 4418888" → {lat, lon} ya da null */
+export function parseUtm(text) {
+  const m = String(text || "")
+    .trim()
+    .match(/^(\d{1,2})\s*([A-Za-z])?\s+(\d{5,7}(?:[.,]\d+)?)\s*[mE]?\s+(\d{6,8}(?:[.,]\d+)?)\s*[mN]?$/);
+  if (!m) return null;
+  const zone = Number(m[1]);
+  if (zone < 1 || zone > 60) return null;
+  const band = (m[2] || "N").toUpperCase();
+  // Tek harf: N/S yarımküre ya da MGRS enlem bandı (C–M güney, N–X kuzey)
+  const hemi = band >= "N" ? "N" : "S";
+  return fromUtm(zone, hemi, Number(m[3].replace(",", ".")), Number(m[4].replace(",", ".")));
+}
+
 /** Toplam yol uzunluğu (m) — pts [{lat,lon}] */
 export function pathLength(pts) {
   if (!pts || pts.length < 2) return 0;
