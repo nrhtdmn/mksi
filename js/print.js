@@ -3,6 +3,7 @@
  * birebir ölçekte çizer; PNG'ye DPI bilgisi yazar, yazdırırken gerçek ölçü korunur.
  */
 import { snapshot2d } from "./snapshot.js";
+import { toUtm, fromUtm, utmZoneFor } from "./geo.js";
 
 const EARTH_MPP0 = 156543.03392; // zoom 0'da ekvatorda metre/piksel (256 px karo)
 const SCREEN_DPI = 96; // CSS pikseli = 1/96 inç
@@ -41,10 +42,27 @@ export function printArea(paper, orient) {
   return { w: w - 2 * PRINT_MARGIN_MM, h: h - 2 * PRINT_MARGIN_MM, paperW: w, paperH: h };
 }
 
-/** Çıktının araziyi kapladığı alan (metre) */
-export function groundExtent(scale, paper, orient) {
+/** Kenar numaraları için harita çevresindeki beyaz şerit (mm) */
+export const GRID_BAND_MM = 7;
+
+/** Çıktının araziyi kapladığı alan (metre) — kenar şeridi varsa onun içi */
+export function groundExtent(scale, paper, orient, withBand = false) {
   const a = printArea(paper, orient);
-  return { w: (a.w / 1000) * scale, h: (a.h / 1000) * scale };
+  const b = withBand ? 2 * GRID_BAND_MM : 0;
+  return { w: ((a.w - b) / 1000) * scale, h: ((a.h - b) / 1000) * scale };
+}
+
+/** Otomatik ızgara aralığı: kâğıtta çizgiler arası ~15–60 mm */
+export function autoGridInterval(scale) {
+  const gapMm = (m) => (m / scale) * 1000;
+  for (const p of [10, 100, 1000, 10000, 100000]) {
+    if (gapMm(p) >= 15) {
+      if (gapMm(p) <= 60) return p;
+      break;
+    }
+  }
+  for (const c of [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]) if (gapMm(c) >= 15) return c;
+  return 100000;
 }
 
 function sleep(ms) {
@@ -176,6 +194,167 @@ function fmtM(m) {
   return m >= 1000 ? `${(m / 1000).toLocaleString("tr-TR")} km` : `${m} m`;
 }
 
+/* —— UTM ızgarası ve kenar numaraları —— */
+
+/** 4425100 → ["44", "25", "100"]: önek küçük, MGRS km rakamları kalın, metre küçük */
+function gridLabelParts(v, interval) {
+  const km = Math.floor(v / 1000);
+  const prefix = km >= 100 ? String(Math.floor(km / 100)) : "";
+  const principal = String(km % 100).padStart(2, "0");
+  const rest = interval < 1000 ? String(Math.round(v % 1000)).padStart(3, "0") : "";
+  return [prefix, principal, rest];
+}
+
+function drawGridLabel(ctx, parts, x, y, k, rot = 0) {
+  const [pre, main, rest] = parts;
+  const fs = [k * 2.1, k * 3.1, k * 2.1];
+  const fonts = fs.map((s, i) => `${i === 1 ? 800 : 600} ${s}px system-ui, sans-serif`);
+  const texts = [pre, main, rest];
+  const widths = texts.map((t, i) => {
+    ctx.font = fonts[i];
+    return t ? ctx.measureText(t).width : 0;
+  });
+  const gap = k * 0.35;
+  const total = widths.reduce((a, b) => a + b, 0) + gap * (texts.filter(Boolean).length - 1);
+  ctx.save();
+  ctx.translate(x, y);
+  if (rot) ctx.rotate(rot);
+  ctx.fillStyle = "#000";
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  let cx = -total / 2;
+  const base = fs[1] * 0.36;
+  texts.forEach((t, i) => {
+    if (!t) return;
+    ctx.font = fonts[i];
+    ctx.fillText(t, cx, base);
+    cx += widths[i] + gap;
+  });
+  ctx.restore();
+}
+
+/** Bir çizginin (piksel noktaları) dikdörtgen kenarını kestiği yer */
+function crossAt(pts, axis, value) {
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1][axis];
+    const b = pts[i][axis];
+    if ((a - value) * (b - value) <= 0 && a !== b) {
+      const t = (value - a) / (b - a);
+      const o = axis === "x" ? "y" : "x";
+      return pts[i - 1][o] + (pts[i][o] - pts[i - 1][o]) * t;
+    }
+  }
+  return null;
+}
+
+function drawUtmGrid(ctx, map, ox, oy, w, h, interval, k) {
+  const c = map.getCenter();
+  const zone = utmZoneFor(c.lat, c.lng);
+  const hemi = c.lat >= 0 ? "N" : "S";
+  const corners = [
+    [0, 0],
+    [w, 0],
+    [0, h],
+    [w, h],
+  ].map(([x, y]) => {
+    const ll = map.containerPointToLatLng([x, y]);
+    return toUtm(ll.lat, ll.lng, zone);
+  });
+  const minE = Math.floor(Math.min(...corners.map((u) => u.easting)) / interval) * interval - interval;
+  const maxE = Math.ceil(Math.max(...corners.map((u) => u.easting)) / interval) * interval + interval;
+  const minN = Math.floor(Math.min(...corners.map((u) => u.northing)) / interval) * interval - interval;
+  const maxN = Math.ceil(Math.max(...corners.map((u) => u.northing)) / interval) * interval + interval;
+  if ((maxE - minE) / interval > 300 || (maxN - minN) / interval > 300) return null;
+  const P = (e, n) => {
+    const g = fromUtm(zone, hemi, e, n);
+    const p = map.latLngToContainerPoint([g.lat, g.lon]);
+    return { x: p.x, y: p.y };
+  };
+  const S = 30;
+  const eLines = [];
+  const nLines = [];
+  for (let e = minE; e <= maxE; e += interval) {
+    const pts = [];
+    for (let i = 0; i <= S; i++) pts.push(P(e, minN + ((maxN - minN) * i) / S));
+    eLines.push({ v: e, pts });
+  }
+  for (let n = minN; n <= maxN; n += interval) {
+    const pts = [];
+    for (let i = 0; i <= S; i++) pts.push(P(minE + ((maxE - minE) * i) / S, n));
+    nLines.push({ v: n, pts });
+  }
+  // Çizgiler (beyaz hale + siyah)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ox, oy, w, h);
+  ctx.clip();
+  ctx.translate(ox, oy);
+  for (const [color, width] of [
+    ["rgba(255,255,255,0.75)", k * 0.55],
+    ["rgba(0,0,0,0.9)", k * 0.2],
+  ]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    for (const l of [...eLines, ...nLines]) {
+      ctx.beginPath();
+      l.pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  // Kenar çentikleri + numaralar
+  const band = GRID_BAND_MM * k;
+  const tick = k * 1.6;
+  ctx.save();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = k * 0.25;
+  const minGap = k * 6;
+  let lastTop = -1e9;
+  for (const l of eLines) {
+    const xt = crossAt(l.pts, "y", 0);
+    const xb = crossAt(l.pts, "y", h);
+    const parts = gridLabelParts(l.v, interval);
+    if (xt != null && xt >= 0 && xt <= w) {
+      ctx.beginPath();
+      ctx.moveTo(ox + xt, oy);
+      ctx.lineTo(ox + xt, oy - tick);
+      ctx.stroke();
+      if (xt - lastTop >= minGap) {
+        drawGridLabel(ctx, parts, ox + xt, oy - band * 0.55, k);
+        lastTop = xt;
+      }
+    }
+    if (xb != null && xb >= 0 && xb <= w) {
+      ctx.beginPath();
+      ctx.moveTo(ox + xb, oy + h);
+      ctx.lineTo(ox + xb, oy + h + tick);
+      ctx.stroke();
+      drawGridLabel(ctx, parts, ox + xb, oy + h + band * 0.55, k);
+    }
+  }
+  for (const l of nLines) {
+    const yl = crossAt(l.pts, "x", 0);
+    const yr = crossAt(l.pts, "x", w);
+    const parts = gridLabelParts(l.v, interval);
+    if (yl != null && yl >= 0 && yl <= h) {
+      ctx.beginPath();
+      ctx.moveTo(ox, oy + yl);
+      ctx.lineTo(ox - tick, oy + yl);
+      ctx.stroke();
+      drawGridLabel(ctx, parts, ox - band * 0.55, oy + yl, k, -Math.PI / 2);
+    }
+    if (yr != null && yr >= 0 && yr <= h) {
+      ctx.beginPath();
+      ctx.moveTo(ox + w, oy + yr);
+      ctx.lineTo(ox + w + tick, oy + yr);
+      ctx.stroke();
+      drawGridLabel(ctx, parts, ox + w + band * 0.55, oy + yr, k, Math.PI / 2);
+    }
+  }
+  ctx.restore();
+  return { zone: `${zone}${hemi}`, interval };
+}
+
 /** Kenar bilgisi: ölçek yazısı, ölçek çubuğu, kuzey oku, çerçeve */
 function drawPrintInfo(ctx, W, H, dpi, info) {
   const k = dpi / 25.4; // mm → piksel
@@ -217,7 +396,7 @@ function drawPrintInfo(ctx, W, H, dpi, info) {
     { t: `Ölçek ${fmtScale(info.scale)}`, b: true, s: 3.6 },
     { t: `1 cm = ${fmtM(info.scale / 100)}`, s: 2.8 },
     { t: `Merkez ${info.mgrs}`, s: 2.6 },
-    { t: `${info.paperLabel} · ${dpi} dpi · ${info.date}${info.grid ? " · ızgara " + info.grid : ""}`, s: 2.4 },
+    ...(info.gridText ? [{ t: info.gridText, s: 2.4 }, { t: "Kenar: üst/alt Doğu (E) · sol/sağ Kuzey (N) · kalın = km (MGRS)", s: 2.2 }] : []),
   ];
   ctx.save();
   let tw = barPx;
@@ -282,6 +461,7 @@ export async function renderScaledMap(map, opts) {
   // Karo ayrıntısı bitince dpi artırmak anlamsız: zoom en çok maxZoom
   const zAt = (d) => scaleToZoom(scale, center.lat, d);
   if (zAt(dpi) > maxZoom) dpi = Math.max(72, Math.floor((scale * 0.0254) / mppAt(maxZoom, center.lat)));
+  const bandMm = opts.grid ? GRID_BAND_MM : 0;
   let W = Math.round((area.w / 25.4) * dpi);
   let H = Math.round((area.h / 25.4) * dpi);
   if (W * H > MAX_PIXELS) {
@@ -291,6 +471,10 @@ export async function renderScaledMap(map, opts) {
     H = Math.round((area.h / 25.4) * dpi);
   }
   const zoom = zAt(dpi);
+  const kpx = dpi / 25.4;
+  const B = Math.round(bandMm * kpx);
+  const Wi = W - 2 * B;
+  const Hi = H - 2 * B;
   if (zoom < (map.getMinZoom?.() ?? 0)) throw new Error("Ölçek çok küçük");
 
   const el = map.getContainer();
@@ -305,7 +489,7 @@ export async function renderScaledMap(map, opts) {
   try {
     opts.onStatus?.("Harita hazırlanıyor…");
     if (saved.bearing && typeof map.setBearing === "function") map.setBearing(0);
-    el.style.cssText = `${saved.css};position:fixed;left:0;top:0;width:${W}px;height:${H}px;z-index:-5;`;
+    el.style.cssText = `${saved.css};position:fixed;left:0;top:0;width:${Wi}px;height:${Hi}px;z-index:-5;`;
     map.options.zoomSnap = 0;
     map.invalidateSize({ pan: false, animate: false });
     map.setView([center.lat, center.lon], zoom, { animate: false });
@@ -315,14 +499,36 @@ export async function renderScaledMap(map, opts) {
     restoreImagery = await ensureImageryDetail(map, opts.onStatus);
     await frames(2);
     opts.onStatus?.("Çiziliyor…");
-    const canvas = await snapshot2d(map, { scale: 1, hud: {} });
+    const inner = await snapshot2d(map, { scale: 1, hud: {} });
+    let canvas = inner;
+    let gridInfo = null;
+    if (opts.grid) {
+      canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, W, H);
+      ctx.drawImage(inner, B, B);
+      const interval = opts.grid.interval || autoGridInterval(scale);
+      gridInfo = drawUtmGrid(ctx, map, B, B, Wi, Hi, interval, kpx);
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = kpx * 0.2;
+      ctx.strokeRect(kpx * 0.1, kpx * 0.1, W - kpx * 0.2, H - kpx * 0.2);
+    }
     if (opts.info) {
       const ctx = canvas.getContext("2d");
-      drawPrintInfo(ctx, canvas.width, canvas.height, dpi, {
+      ctx.save();
+      ctx.translate(B, B);
+      drawPrintInfo(ctx, Wi, Hi, dpi, {
         ...opts.info,
         scale,
+        gridText: gridInfo
+          ? `Izgara UTM ${opts.info.zoneLabel || gridInfo.zone} ·${fmtM(gridInfo.interval)}${opts.info.square ? " · MGRS kare " + opts.info.square : ""}`
+          : "",
         paperLabel: `${paper} ${orient === "landscape" ? "yatay" : "dikey"}`,
       });
+      ctx.restore();
     }
     return { canvas, dpi, widthMm: area.w, heightMm: area.h, paperW: area.paperW, paperH: area.paperH };
   } finally {

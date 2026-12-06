@@ -37,6 +37,7 @@ import {
   groundExtent,
   PRINT_MARGIN_MM,
   watchImageryPlaceholders,
+  autoGridInterval,
 } from "./print.js";
 import {
   loadState,
@@ -4616,6 +4617,7 @@ function printOpts() {
     orient: $("#printOrient")?.value || s.printOrient || "portrait",
     dpi: Number($("#printDpi")?.value) || s.printDpi || 200,
     info: $("#printInfo") ? $("#printInfo").checked : s.printInfo !== false,
+    grid: $("#printGrid")?.value || s.printGrid || "auto",
   };
 }
 
@@ -4627,8 +4629,13 @@ function savePrintOpts() {
     printOrient: o.orient,
     printDpi: o.dpi,
     printInfo: o.info,
+    printGrid: o.grid,
   });
   persist();
+}
+
+function gridStep(o) {
+  return o.grid === "auto" || !Number(o.grid) ? autoGridInterval(o.scale) : Number(o.grid);
 }
 
 function currentScreenScale() {
@@ -4641,7 +4648,12 @@ function syncScaleSheet() {
   if ($("#scaleNow")) $("#scaleNow").textContent = now ? `≈ ${fmtScale(now)}` : "—";
   const o = printOpts();
   $$("#scaleChips .chip").forEach((c) => c.classList.toggle("active", Number(c.dataset.scale) === o.scale));
-  const ext = groundExtent(o.scale, o.paper, o.orient);
+  const ext = groundExtent(o.scale, o.paper, o.orient, o.grid !== "off");
+  if ($("#printGridInfo"))
+    $("#printGridInfo").textContent =
+      o.grid === "off"
+        ? "—"
+        : `${fmtDist(gridStep(o))} · kâğıtta ${((gridStep(o) / o.scale) * 1000).toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mm`;
   if ($("#printExtent")) $("#printExtent").textContent = `${fmtDist(ext.w)} × ${fmtDist(ext.h)}`;
   if ($("#scaleHint"))
     $("#scaleHint").innerHTML =
@@ -4656,6 +4668,7 @@ function openScaleSheet() {
   $("#printOrient").value = s.printOrient || "portrait";
   $("#printDpi").value = String(s.printDpi || 200);
   $("#printInfo").checked = s.printInfo !== false;
+  $("#printGrid").value = s.printGrid || "auto";
   syncScaleSheet();
   openSheet("#sheetScale");
 }
@@ -4685,7 +4698,7 @@ function drawPrintFrame() {
   printFrameLayer.clearLayers();
   if (!printFrameOn) return;
   const o = printOpts();
-  const ext = groundExtent(o.scale, o.paper, o.orient);
+  const ext = groundExtent(o.scale, o.paper, o.orient, o.grid !== "off");
   const c = map.getCenter();
   const n = destination(c.lat, c.lng, 0, ext.h / 2);
   const s = destination(c.lat, c.lng, 3200, ext.h / 2);
@@ -4710,7 +4723,7 @@ function startPrintFrame() {
   drawPrintFrame();
   // Çerçeve ekrana sığsın
   const o = printOpts();
-  const ext = groundExtent(o.scale, o.paper, o.orient);
+  const ext = groundExtent(o.scale, o.paper, o.orient, o.grid !== "off");
   const c = map.getCenter();
   const n = destination(c.lat, c.lng, 0, ext.h * 0.6);
   const s = destination(c.lat, c.lng, 3200, ext.h * 0.6);
@@ -4757,23 +4770,31 @@ async function makePrint() {
   const wasFrame = printFrameOn;
   printFrameLayer?.clearLayers();
   const c = map.getCenter();
+  const withGrid = o.grid !== "off";
+  // Ekrandaki MGRS ızgarası çıktıdaki kenar numaralı ızgarayla çakışmasın
+  const hideScreenGrid = withGrid && gridLayer && map.hasLayer(gridLayer);
+  if (hideScreenGrid) map.removeLayer(gridLayer);
   busyOverlay("Harita hazırlanıyor…");
   try {
+    const mg = toMgrs(c.lat, c.lng).replace(/\s+/g, "");
     const out = await renderScaledMap(map, {
       scale: o.scale,
       paper: o.paper,
       orient: o.orient,
       dpi: o.dpi,
       center: { lat: c.lat, lon: c.lng },
+      grid: withGrid ? { interval: gridStep(o) } : null,
       info: o.info
         ? {
             mgrs: toMgrs(c.lat, c.lng),
             date: fmtDateTime(),
-            grid: state.settings.grid ? "MGRS" : "",
+            square: (mg.match(/^\d{1,2}[C-X]([A-Z]{2})/) || [])[1] || "",
+            zoneLabel: (mg.match(/^\d{1,2}[C-X]/) || [])[0] || "",
           }
         : null,
       onStatus: (t) => busyOverlay(t),
     });
+    if (hideScreenGrid) map.addLayer(gridLayer);
     busyOverlay("PNG oluşturuluyor…");
     const blob = await canvasToPngDpi(out.canvas, out.dpi);
     if (printOut?.url) URL.revokeObjectURL(printOut.url);
@@ -4784,7 +4805,8 @@ async function makePrint() {
       `<strong>${fmtScale(o.scale)}</strong> · ${o.paper} ${o.orient === "landscape" ? "yatay" : "dikey"} · ${out.dpi} dpi` +
       (out.dpi !== o.dpi ? ` <span class="muted">(karo ayrıntısına göre ayarlandı)</span>` : "") +
       `<br/><strong>Baskı alanı:</strong> ${out.widthMm} × ${out.heightMm} mm (kenar boşluğu ${PRINT_MARGIN_MM} mm)` +
-      `<br/><strong>Arazi:</strong> ${fmtDist((out.widthMm / 1000) * o.scale)} × ${fmtDist((out.heightMm / 1000) * o.scale)} · ${out.canvas.width}×${out.canvas.height} px` +
+      `<br/><strong>Arazi:</strong> ${fmtDist(groundExtent(o.scale, o.paper, o.orient, o.grid !== "off").w)} × ${fmtDist(groundExtent(o.scale, o.paper, o.orient, o.grid !== "off").h)} · ${out.canvas.width}×${out.canvas.height} px` +
+      (o.grid !== "off" ? `<br/><strong>Izgara:</strong> ${fmtDist(gridStep(o))} aralık, kenar numaralı (UTM/MGRS)` : "") +
       `<br/><span class="muted">Yazdırırken “%100 / gerçek boyut” seçin; “sayfaya sığdır” kapalı olsun.</span>`;
     busyOverlay(null);
     openSheet("#sheetPrintOut");
@@ -4793,6 +4815,7 @@ async function makePrint() {
     busyOverlay(null);
     toast("Çıktı alınamadı: " + (e.message || e));
   } finally {
+    if (hideScreenGrid && !map.hasLayer(gridLayer)) map.addLayer(gridLayer);
     if (wasFrame) drawPrintFrame();
   }
 }
@@ -5172,7 +5195,7 @@ function bindUi() {
     applyScreenScale(Number($("#scaleValue").value));
   });
   $("#scaleValue")?.addEventListener("keydown", (e) => e.key === "Enter" && $("#btnScaleApply").click());
-  ["#scaleValue", "#printPaper", "#printOrient", "#printDpi", "#printInfo"].forEach((s) =>
+  ["#scaleValue", "#printGrid", "#printPaper", "#printOrient", "#printDpi", "#printInfo"].forEach((s) =>
     $(s)?.addEventListener(s === "#scaleValue" ? "input" : "change", () => {
       syncScaleSheet();
       if (printFrameOn) drawPrintFrame();

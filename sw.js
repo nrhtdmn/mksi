@@ -1,5 +1,5 @@
 /* MKSI service worker - app shell + runtime tile cache. No push. */
-const CACHE_APP = "mksi-app-v53";
+const CACHE_APP = "mksi-app-v54";
 const CACHE_TILES = "mksi-tiles-v42";
 
 const APP_ASSETS = [
