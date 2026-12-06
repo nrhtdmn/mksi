@@ -1554,3 +1554,295 @@ body.night { filter: brightness(0.8); }
   color: #fff;
   box-shadow: 0 3px 10px rgba(47, 181, 122, 0.3);
 }
+
+/* =====================================================================
+   DÜZENLİ YERLEŞİM — çalışma çubukları tam genişlik, ızgara düzeni;
+   yüzen düğmeler çubuğun üstüne çıkar (--wb JS ile ölçülür)
+   ===================================================================== */
+:root { --wb: 0px; }
+.draw-bar,
+#app.chrome-hidden .draw-bar {
+  left: 10px;
+  right: 10px;
+  transform: none;
+  width: auto;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 8px;
+  gap: 6px;
+  border-radius: 16px;
+  align-items: center;
+  flex-wrap: nowrap;
+  justify-content: stretch;
+  box-sizing: border-box;
+}
+#app.chrome-hidden .draw-bar { bottom: calc(10px + var(--safe-bottom)); }
+.draw-bar .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 4px;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draw-bar .track-live {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.25;
+}
+#trackBar .track-live,
+#navBar .track-live { flex: 2 1 0; }
+
+#measureBar,
+#areaBar,
+#app.chrome-hidden #measureBar,
+#app.chrome-hidden #areaBar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 520px;
+}
+#measureBar[hidden],
+#areaBar[hidden] { display: none !important; }
+#measureBar .track-live,
+#areaBar .track-live {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 2px 4px 0;
+}
+#measureBar .course-row,
+#areaBar .course-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(64px, auto);
+  gap: 6px;
+}
+.course-row input {
+  width: 100%;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border);
+  font-size: 15px;
+  text-align: center;
+}
+.course-row input::placeholder { color: var(--muted); font-weight: 500; }
+.course-row .btn { flex: none; }
+
+/* Yüzen düğmeler ve uyarılar çubuğa çarpmasın */
+.locate-fab { bottom: calc(218px + var(--wb) + var(--safe-bottom)); }
+.go-fab { bottom: calc(278px + var(--wb) + var(--safe-bottom)); }
+#app.chrome-hidden .locate-fab { bottom: calc(12px + var(--wb) + var(--safe-bottom)); }
+#app.chrome-hidden .go-fab { bottom: calc(68px + var(--wb) + var(--safe-bottom)); }
+#app.chrome-hidden .brand-mark { bottom: calc(10px + var(--wb) + var(--safe-bottom)); }
+.toast { bottom: calc(218px + var(--wb) + var(--safe-bottom)); }
+#app.chrome-hidden ~ .toast,
+body:has(#app.chrome-hidden) .toast { bottom: calc(80px + var(--wb) + var(--safe-bottom)); }
+.locate-fab,
+.go-fab,
+.brand-mark { transition: bottom 0.22s var(--ease), transform 0.14s var(--ease); }
+
+/* Ölçüm sonuç listesi: nokta koordinatları */
+.pt-list { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.pt-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.pt-no {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(242, 192, 78, 0.18);
+  color: var(--accent-2);
+  font-weight: 800;
+  font-size: 11px;
+}
+.pt-row .mono { color: var(--accent-2); word-break: break-all; }
+.pt-row .pt-sub { color: var(--muted); font-size: 11px; }
+.pt-row .btn { min-height: 30px; padding: 3px 9px; font-size: 11px; }
+.measure-readout .mr-coord {
+  font: 600 10.5px ui-monospace, Consolas, monospace;
+  color: #9fd8ff;
+}
+
+/* Rüzgar oku etiketi */
+.wind-arrow-label {
+  background: rgba(10, 18, 28, 0.82);
+  border: 1px solid rgba(127, 208, 255, 0.6);
+  color: #bfe6ff;
+  border-radius: 10px;
+  padding: 3px 8px;
+  font: 700 11.5px var(--font);
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+@media (max-width: 360px) {
+  .draw-bar .btn { font-size: 11.5px; }
+  .toolbar .btn .txt { font-size: 9.5px; }
+}
+
+/* Rüzgar oku: akan çizgi */
+.wind-flow { animation: windFlow 1.1s linear infinite; }
+@keyframes windFlow { to { stroke-dashoffset: -16; } }
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 2px 0 10px;
+  font-size: 13px;
+}
+.check-row label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+#infoWind { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .wind-flow { animation: none; } }
+.wind-flow.rev { animation-direction: reverse; }
+
+/* Uyarı balonu: alt panelin ve çalışma çubuğunun hemen üstünde */
+:root { --bh: 0px; }
+.toast,
+body:has(#app.chrome-hidden) .toast {
+  bottom: calc(var(--bh) + var(--wb) + 14px + var(--safe-bottom));
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+
+/* Tüm alt öğeler ölçülen alt panel (--bh) ve çalışma çubuğu (--wb) yüksekliğine göre */
+.locate-fab,
+#app.chrome-hidden .locate-fab { bottom: calc(var(--bh) + var(--wb) + 12px + var(--safe-bottom)); }
+.go-fab,
+#app.chrome-hidden .go-fab { bottom: calc(var(--bh) + var(--wb) + 70px + var(--safe-bottom)); }
+.draw-bar,
+#app.chrome-hidden .draw-bar { bottom: calc(var(--bh) + 10px + var(--safe-bottom)); }
+.brand-mark,
+#app.chrome-hidden .brand-mark { bottom: calc(10px + var(--wb) + var(--safe-bottom)); }
+.toast,
+body:has(#app.chrome-hidden) .toast { bottom: calc(var(--bh) + var(--wb) + 24px + var(--safe-bottom)); }
+
+/* Ölçek ve çıktı */
+.scale-now {
+  padding: 10px 12px;
+  margin-bottom: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+.scale-now strong { color: var(--accent-2); font-size: 15px; font-variant-numeric: tabular-nums; }
+.chip-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.chip {
+  appearance: none;
+  min-height: 38px;
+  padding: 6px 4px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font: 700 12px var(--font);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: transform 0.12s var(--ease), background 0.18s, border-color 0.18s;
+}
+.chip:active { transform: scale(0.94); }
+.chip.active {
+  background: linear-gradient(180deg, #38c98a, #259a66);
+  border-color: transparent;
+  color: #fff;
+}
+.scale-input-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.scale-prefix { font: 800 16px var(--font); color: var(--accent-2); }
+.scale-input-row input {
+  width: 100%;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  padding: 0 12px;
+  font: 700 16px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.scale-input-row input:focus { outline: none; border-color: rgba(47, 181, 122, 0.7); box-shadow: 0 0 0 3px rgba(47, 181, 122, 0.18); }
+.field-static {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  color: var(--accent-2);
+  font: 700 13px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.print-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 42vh;
+  margin: 0 auto 6px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+#printBar .track-live { font-size: 11.5px; }
+
+.busy-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 9, 14, 0.82);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.busy-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  font: 600 14px var(--font);
+}
+.spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+#printBar,
+#app.chrome-hidden #printBar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#printBar[hidden] { display: none !important; }
+#printBar .track-live { grid-column: 1 / -1; text-align: center; padding: 2px 4px 0; }

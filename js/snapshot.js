@@ -8,7 +8,11 @@ import { destination, distanceM } from "./geo.js";
 const BG = "#0f1419";
 
 function nextFrame() {
-  return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // Sayfa arka plandayken rAF durur: zaman aşımıyla devam et
+  return Promise.race([
+    new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    new Promise((r) => setTimeout(r, 250)),
+  ]);
 }
 
 /* —— 2D (Leaflet) —— */

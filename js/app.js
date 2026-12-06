@@ -28,6 +28,17 @@ import { toGpx, toKml, parseGeoText } from "./gpx.js";
 import { snapshot2d, snapshot3d } from "./snapshot.js";
 import { demElevations, demZoomFor } from "./dem.js";
 import {
+  renderScaledMap,
+  canvasToPngDpi,
+  openPrintWindow,
+  scaleToZoom,
+  zoomToScale,
+  fmtScale,
+  groundExtent,
+  PRINT_MARGIN_MM,
+  watchImageryPlaceholders,
+} from "./print.js";
+import {
   loadState,
   saveState,
   exportJson,
@@ -2029,7 +2040,8 @@ function updateMeasureLive(target) {
     ro.hidden = false;
     ro.innerHTML =
       `<span class="mr-main">${fmtLeg(dist, mil, deg)}</span>` +
-      `<span class="mr-sub">Toplam ${fmtDist(total + dist)}</span>`;
+      `<span class="mr-sub">Toplam ${fmtDist(total + dist)}</span>` +
+      `<span class="mr-coord">${toMgrs(t.lat, t.lon)}</span>`;
     const p = map.latLngToContainerPoint([t.lat, t.lon]);
     ro.style.left = `${p.x}px`;
     ro.style.top = `${p.y + (t.fromCursor ? 22 : 56)}px`;
@@ -2102,6 +2114,30 @@ function cancelMultiMeasure() {
   map.doubleClickZoom.enable();
 }
 
+/** Ölçülen noktaların koordinat listesi (MGRS + enlem/boylam + sonraki bölüm) */
+function ptListHtml(pts, segs = [], bearingFirst = false, closed = false) {
+  return (
+    `<div class="pt-list">` +
+    pts
+      .map((p, i) => {
+        const mg = toMgrs(p.lat, p.lon);
+        const s = segs[i];
+        const next = closed && i === pts.length - 1 ? 1 : i + 2;
+        const leg = s
+          ? ` · ${i + 1}→${next}: ` +
+            (bearingFirst ? `${s.mil} mil · ${fmtDist(s.dist)}` : `${fmtDist(s.dist)} · ${s.mil} mil`)
+          : "";
+        return (
+          `<div class="pt-row"><span class="pt-no">${i + 1}</span>` +
+          `<span><span class="mono">${mg}</span><br/><span class="pt-sub">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${leg}</span></span>` +
+          `<button type="button" class="btn" data-copy="${escapeHtml(mg)}">Kopyala</button></div>`
+        );
+      })
+      .join("") +
+    `</div>`
+  );
+}
+
 function finishMultiMeasure() {
   if (measurePts.length < 2) return toast("En az 2 nokta gerekli");
   const pts = measurePts.map((p) => ({ ...p }));
@@ -2121,14 +2157,7 @@ function finishMultiMeasure() {
   clearTemp();
   paintMeasure(tempLayer, pts, name, color);
   pendingShape = { type: kind, pts, dist: total, mil, straight, name, color };
-  const rows = segs
-    .map((s, i) => {
-      const deg = Math.round((s.mil * 360) / 6400);
-      return kind === "bearing"
-        ? `${i + 1}→${i + 2}: ${s.mil} mil (${deg}°) · ${fmtDist(s.dist)}`
-        : `${i + 1}→${i + 2}: ${fmtDist(s.dist)} · ${s.mil} mil (${deg}°)`;
-    })
-    .join("<br/>");
+  const rows = ptListHtml(pts, segs, kind === "bearing");
   const head =
     kind === "bearing"
       ? `<strong>İstikamet (baş→son):</strong> ${mil} milyem<br/><strong>Toplam yol:</strong> ${fmtDist(total)}<br/>`
@@ -2138,7 +2167,7 @@ function finishMultiMeasure() {
     `<strong>Nokta:</strong> ${pts.length} · <strong>Bölüm:</strong> ${segs.length}<br/>` +
     `<strong>Baş→Son düz hat:</strong> ${fmtDist(straight)} · ${mil} milyem<br/>` +
     `<strong>Başlangıç:</strong> ${toMgrs(a.lat, a.lon)}<br/><strong>Bitiş:</strong> ${toMgrs(b.lat, b.lon)}` +
-    `<div class="seg-list">${rows}</div>`;
+    rows;
   showResult(kind === "bearing" ? "İstikamet" : "Mesafe", html, name);
   setModeBanner("");
   activeTool = null;
@@ -2171,7 +2200,8 @@ function finishArea() {
   pendingShape = { type: "area", pts: [...areaPts], area, color };
   showResult(
     "Alan",
-    `<strong>Alan:</strong> ${fmtArea(area)}<br/><strong>Çevre:</strong> ${fmtDist(perimeterLength(areaPts))}<br/><strong>Köşe:</strong> ${areaPts.length}`,
+    `<strong>Alan:</strong> ${fmtArea(area)}<br/><strong>Çevre:</strong> ${fmtDist(perimeterLength(areaPts))}<br/><strong>Köşe:</strong> ${areaPts.length}` +
+      ptListHtml(areaPts, measureSegments([...areaPts, areaPts[0]]), false, true),
     ""
   );
   areaPts = [];
@@ -2970,6 +3000,7 @@ function startGps() {
       }
       if (tracking) appendTrackPoint(lat, lon, { alt, t: lastGps.t });
       checkAlarm();
+      followWindArrow();
     },
     (err) => toast("Konum: " + (err.message || "hata")),
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
@@ -3249,7 +3280,7 @@ function applyChromeHidden(hidden, remember = true) {
 let chromeAutoHidden = false;
 let workBusy = false;
 function isWorking() {
-  return !!pickMode || tracking || !!navTarget || activeTool === "area" || activeTool === "draw";
+  return !!pickMode || tracking || !!navTarget || activeTool === "area" || activeTool === "draw" || printFrameOn;
 }
 function syncChromeForWork() {
   const app = $("#app");
@@ -4402,6 +4433,395 @@ async function sharePoint(p) {
   copyText(text);
 }
 
+/* —— Rüzgar istikameti oku —— */
+let windLayer = null;
+let windArrow = null; // { src, lat, lon, len, way, cone, label, w }
+
+function openWind(pt) {
+  fillSrcSelect("#windSrc", pt ? "coord" : lastGps ? "gps" : "center");
+  if (pt) {
+    $("#windSrcCoord").value = toMgrs(pt.lat, pt.lon);
+    syncSrcInput("#windSrc");
+  }
+  if (windArrow) {
+    $("#windLen").value = windArrow.len;
+    $("#windWay").value = windArrow.way;
+    $("#windCone").checked = windArrow.cone;
+    $("#windLabel").checked = windArrow.label;
+  }
+  renderWindNow(lastWeather);
+  openSheet("#sheetWind");
+  if (!lastWeather) refreshWindNow();
+}
+
+function renderWindNow(w) {
+  const box = $("#windNow");
+  if (!box) return;
+  const wi = windInfo(w);
+  if (!wi) {
+    box.textContent = navigator.onLine ? "Rüzgar bilgisi alınıyor…" : "Çevrimdışı — rüzgar alınamıyor";
+    return;
+  }
+  box.innerHTML =
+    `<strong>${wi.speed} m/s</strong>${wi.gust != null ? ` (hamle ${wi.gust})` : ""} · ${wi.local}<br/>` +
+    `<strong>Geldiği:</strong> ${wi.fromName} · ${wi.fromMil} mil (${Math.round(wi.from)}°)<br/>` +
+    `<strong>Estiği:</strong> ${wi.toName} · ${wi.toMil} mil (${Math.round(wi.to)}°)`;
+}
+
+async function refreshWindNow(at) {
+  const p = at || (() => {
+    try {
+      return resolveSrc("#windSrc");
+    } catch (_) {
+      return getViewCenter();
+    }
+  })();
+  const w = await getWeather(p.lat, p.lon);
+  if (w) {
+    lastWeather = w;
+    renderWeatherStrip(w);
+  }
+  renderWindNow(w || lastWeather);
+  return w || lastWeather;
+}
+
+async function drawWindFromSheet() {
+  let p;
+  try {
+    p = resolveSrc("#windSrc");
+  } catch (e) {
+    return toast(e.message);
+  }
+  const len = Number($("#windLen").value);
+  if (!Number.isFinite(len) || len < 10) return toast("Uzunluk en az 10 m");
+  const w = await refreshWindNow(p);
+  if (!windInfo(w)) return toast("Rüzgar bilgisi alınamadı");
+  windArrow = {
+    src: $("#windSrc").value,
+    lat: p.lat,
+    lon: p.lon,
+    len,
+    way: $("#windWay").value,
+    cone: $("#windCone").checked,
+    label: $("#windLabel").checked,
+    w,
+  };
+  paintWindArrow();
+  closeSheets();
+  const wi = windInfo(w);
+  const m = windArrow.way === "to" ? wi.toMil : wi.fromMil;
+  if (windLayer?.getLayers().length) map.fitBounds(windLayer.getBounds().pad(0.3), { maxZoom: 17 });
+  toast(`Rüzgar oku: ${fmtDist(len)} · ${m} mil`);
+}
+
+function paintWindArrow() {
+  if (!windLayer) windLayer = L.featureGroup().addTo(map);
+  windLayer.clearLayers();
+  if (!windArrow) return;
+  const wi = windInfo(windArrow.w);
+  if (!wi) return;
+  const { lat, lon, len } = windArrow;
+  const mil = windArrow.way === "to" ? wi.toMil : wi.fromMil;
+  const norm = (m) => ((m % 6400) + 6400) % 6400;
+  const back = norm(mil + 3200);
+  // Nokta okun tam ortasında: yarısı geride, yarısı ileride
+  const tail = destination(lat, lon, back, len / 2);
+  const tip = destination(lat, lon, mil, len / 2);
+  const head = Math.min(len * 0.16, 400);
+  const base = destination(tip.lat, tip.lon, back, head * 0.7);
+  const hl = destination(tip.lat, tip.lon, norm(back - 420), head);
+  const hr = destination(tip.lat, tip.lon, norm(back + 420), head);
+  const col = "#7fd0ff";
+  if (windArrow.cone) {
+    const spread = 267; // ±15°
+    const ring = [[tail.lat, tail.lon]];
+    for (let s = 0; s <= 16; s++) {
+      const q = destination(tail.lat, tail.lon, norm(mil - spread + (2 * spread * s) / 16), len);
+      ring.push([q.lat, q.lon]);
+    }
+    L.polygon(ring, {
+      color: col,
+      weight: 1.2,
+      opacity: 0.7,
+      dashArray: "5 6",
+      fillColor: col,
+      fillOpacity: 0.1,
+      interactive: false,
+    }).addTo(windLayer);
+  }
+  const shaft = [
+    [tail.lat, tail.lon],
+    [base.lat, base.lon],
+  ];
+  // Koyu gölge + açık çizgi + akan kesikli çizgi
+  L.polyline(shaft, { color: "#06121e", weight: 8, opacity: 0.45, interactive: false }).addTo(windLayer);
+  L.polyline(shaft, { color: col, weight: 4, opacity: 0.95, interactive: false }).addTo(windLayer);
+  L.polyline(shaft, {
+    color: "#ffffff",
+    weight: 2,
+    opacity: 0.9,
+    dashArray: "2 14",
+    className: windArrow.way === "to" ? "wind-flow" : "wind-flow rev",
+    interactive: false,
+  }).addTo(windLayer);
+  L.polygon(
+    [
+      [tip.lat, tip.lon],
+      [hl.lat, hl.lon],
+      [base.lat, base.lon],
+      [hr.lat, hr.lon],
+    ],
+    { color: "#06121e", weight: 1.5, opacity: 0.6, fillColor: col, fillOpacity: 1, interactive: false }
+  ).addTo(windLayer);
+  L.circleMarker([lat, lon], { radius: 5, color: "#fff", weight: 2, fillColor: col, fillOpacity: 1, interactive: false }).addTo(windLayer);
+  if (windArrow.label) {
+    const at = destination(lat, lon, mil, len * 0.64);
+    L.marker([at.lat, at.lon], {
+      interactive: false,
+      icon: L.divIcon({
+        className: "map-label-icon",
+        iconSize: [0, 0],
+        html: `<div class="map-label multi"><span class="hl">Rüzgar ${wi.speed} m/s</span><br/>${mil} mil · ${fmtDist(len)}</div>`,
+      }),
+    }).addTo(windLayer);
+  }
+}
+
+function clearWindArrow() {
+  windArrow = null;
+  windLayer?.clearLayers();
+  closeSheets();
+  toast("Rüzgar oku kaldırıldı");
+}
+
+/** Konumum seçiliyse ok yürürken konumla birlikte taşınır */
+function followWindArrow() {
+  if (!windArrow || windArrow.src !== "gps" || !lastGps) return;
+  if (distanceM(windArrow.lat, windArrow.lon, lastGps.lat, lastGps.lon) < 3) return;
+  windArrow.lat = lastGps.lat;
+  windArrow.lon = lastGps.lon;
+  paintWindArrow();
+}
+
+/* —— Ölçek ve ölçekli çıktı —— */
+let printFrameOn = false;
+let printFrameLayer = null;
+let printOut = null; // { blob, url, out, name }
+
+function printOpts() {
+  const s = state.settings;
+  return {
+    scale: Math.round(Number($("#scaleValue")?.value) || s.printScale || 25000),
+    paper: $("#printPaper")?.value || s.printPaper || "A4",
+    orient: $("#printOrient")?.value || s.printOrient || "portrait",
+    dpi: Number($("#printDpi")?.value) || s.printDpi || 200,
+    info: $("#printInfo") ? $("#printInfo").checked : s.printInfo !== false,
+  };
+}
+
+function savePrintOpts() {
+  const o = printOpts();
+  Object.assign(state.settings, {
+    printScale: o.scale,
+    printPaper: o.paper,
+    printOrient: o.orient,
+    printDpi: o.dpi,
+    printInfo: o.info,
+  });
+  persist();
+}
+
+function currentScreenScale() {
+  if (!map) return null;
+  return zoomToScale(map.getZoom(), map.getCenter().lat);
+}
+
+function syncScaleSheet() {
+  const now = currentScreenScale();
+  if ($("#scaleNow")) $("#scaleNow").textContent = now ? `≈ ${fmtScale(now)}` : "—";
+  const o = printOpts();
+  $$("#scaleChips .chip").forEach((c) => c.classList.toggle("active", Number(c.dataset.scale) === o.scale));
+  const ext = groundExtent(o.scale, o.paper, o.orient);
+  if ($("#printExtent")) $("#printExtent").textContent = `${fmtDist(ext.w)} × ${fmtDist(ext.h)}`;
+  if ($("#scaleHint"))
+    $("#scaleHint").innerHTML =
+      `<strong>${fmtScale(o.scale)}</strong>: kâğıtta 1 cm = <strong>${fmtDist(o.scale / 100)}</strong>, ` +
+      `1 km = <strong>${(100000 / o.scale).toLocaleString("tr-TR", { maximumFractionDigits: 2 })} cm</strong>`;
+}
+
+function openScaleSheet() {
+  const s = state.settings;
+  $("#scaleValue").value = s.printScale || 25000;
+  $("#printPaper").value = s.printPaper || "A4";
+  $("#printOrient").value = s.printOrient || "portrait";
+  $("#printDpi").value = String(s.printDpi || 200);
+  $("#printInfo").checked = s.printInfo !== false;
+  syncScaleSheet();
+  openSheet("#sheetScale");
+}
+
+/** Ekranı 1:N ölçeğine getir (96 dpi varsayımı) */
+function applyScreenScale(scale) {
+  if (!Number.isFinite(scale) || scale < 100) return toast("Geçersiz ölçek");
+  if (view3dActive()) return toast("Önce 3D’yi kapatın");
+  const c = map.getCenter();
+  let z = scaleToZoom(scale, c.lat);
+  const max = map.getMaxZoom();
+  const min = map.getMinZoom();
+  if (z > max) {
+    z = max;
+    toast(`En yakın ölçek ${fmtScale(zoomToScale(max, c.lat))} — daha büyüğü çıktıda`);
+  } else if (z < min) z = min;
+  const snap = map.options.zoomSnap;
+  map.options.zoomSnap = 0;
+  map.setView(c, z, { animate: false });
+  map.options.zoomSnap = snap;
+  syncScaleSheet();
+  if (printFrameOn) drawPrintFrame();
+}
+
+function drawPrintFrame() {
+  if (!printFrameLayer) printFrameLayer = L.layerGroup().addTo(map);
+  printFrameLayer.clearLayers();
+  if (!printFrameOn) return;
+  const o = printOpts();
+  const ext = groundExtent(o.scale, o.paper, o.orient);
+  const c = map.getCenter();
+  const n = destination(c.lat, c.lng, 0, ext.h / 2);
+  const s = destination(c.lat, c.lng, 3200, ext.h / 2);
+  const e = destination(c.lat, c.lng, 1600, ext.w / 2);
+  const w = destination(c.lat, c.lng, 4800, ext.w / 2);
+  L.rectangle(
+    [
+      [s.lat, w.lon],
+      [n.lat, e.lon],
+    ],
+    { color: "#f2c04e", weight: 2.5, dashArray: "8 6", fill: true, fillOpacity: 0.04, interactive: false }
+  ).addTo(printFrameLayer);
+  $("#printLive").textContent = `${fmtScale(o.scale)} · ${o.paper} ${o.orient === "landscape" ? "yatay" : "dikey"} · ${fmtDist(ext.w)}×${fmtDist(ext.h)}`;
+}
+
+function startPrintFrame() {
+  if (view3dActive()) return toast("Önce 3D’yi kapatın");
+  savePrintOpts();
+  closeSheets();
+  printFrameOn = true;
+  $("#printBar").hidden = false;
+  drawPrintFrame();
+  // Çerçeve ekrana sığsın
+  const o = printOpts();
+  const ext = groundExtent(o.scale, o.paper, o.orient);
+  const c = map.getCenter();
+  const n = destination(c.lat, c.lng, 0, ext.h * 0.6);
+  const s = destination(c.lat, c.lng, 3200, ext.h * 0.6);
+  const e = destination(c.lat, c.lng, 1600, ext.w * 0.6);
+  const w = destination(c.lat, c.lng, 4800, ext.w * 0.6);
+  map.fitBounds([
+    [s.lat, w.lon],
+    [n.lat, e.lon],
+  ]);
+  setModeBanner("Haritayı kaydırarak çerçeveyi yerleştir — Çıktı al");
+  syncChromeForWork();
+}
+
+function stopPrintFrame() {
+  printFrameOn = false;
+  printFrameLayer?.clearLayers();
+  $("#printBar").hidden = true;
+  setModeBanner("");
+  syncChromeForWork();
+}
+
+function busyOverlay(text) {
+  let el = $("#busyOverlay");
+  if (!text) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "busyOverlay";
+    el.className = "busy-overlay";
+    el.innerHTML = `<div class="busy-card"><div class="spinner"></div><div class="busy-text"></div></div>`;
+    document.body.appendChild(el);
+  }
+  el.querySelector(".busy-text").textContent = text;
+}
+
+async function makePrint() {
+  if (view3dActive()) return toast("Önce 3D’yi kapatın");
+  savePrintOpts();
+  const o = printOpts();
+  if (o.scale < 100) return toast("Geçersiz ölçek");
+  closeSheets();
+  const wasFrame = printFrameOn;
+  printFrameLayer?.clearLayers();
+  const c = map.getCenter();
+  busyOverlay("Harita hazırlanıyor…");
+  try {
+    const out = await renderScaledMap(map, {
+      scale: o.scale,
+      paper: o.paper,
+      orient: o.orient,
+      dpi: o.dpi,
+      center: { lat: c.lat, lon: c.lng },
+      info: o.info
+        ? {
+            mgrs: toMgrs(c.lat, c.lng),
+            date: fmtDateTime(),
+            grid: state.settings.grid ? "MGRS" : "",
+          }
+        : null,
+      onStatus: (t) => busyOverlay(t),
+    });
+    busyOverlay("PNG oluşturuluyor…");
+    const blob = await canvasToPngDpi(out.canvas, out.dpi);
+    if (printOut?.url) URL.revokeObjectURL(printOut.url);
+    const name = `MKSI_${fmtScale(o.scale).replace(/[:.]/g, "")}_${o.paper}_${dateStamp()}.png`;
+    printOut = { blob, url: URL.createObjectURL(blob), out, name, o };
+    $("#printPreview").src = printOut.url;
+    $("#printOutInfo").innerHTML =
+      `<strong>${fmtScale(o.scale)}</strong> · ${o.paper} ${o.orient === "landscape" ? "yatay" : "dikey"} · ${out.dpi} dpi` +
+      (out.dpi !== o.dpi ? ` <span class="muted">(karo ayrıntısına göre ayarlandı)</span>` : "") +
+      `<br/><strong>Baskı alanı:</strong> ${out.widthMm} × ${out.heightMm} mm (kenar boşluğu ${PRINT_MARGIN_MM} mm)` +
+      `<br/><strong>Arazi:</strong> ${fmtDist((out.widthMm / 1000) * o.scale)} × ${fmtDist((out.heightMm / 1000) * o.scale)} · ${out.canvas.width}×${out.canvas.height} px` +
+      `<br/><span class="muted">Yazdırırken “%100 / gerçek boyut” seçin; “sayfaya sığdır” kapalı olsun.</span>`;
+    busyOverlay(null);
+    openSheet("#sheetPrintOut");
+  } catch (e) {
+    console.error("print", e);
+    busyOverlay(null);
+    toast("Çıktı alınamadı: " + (e.message || e));
+  } finally {
+    if (wasFrame) drawPrintFrame();
+  }
+}
+
+function downloadPrint() {
+  if (!printOut) return;
+  const a = document.createElement("a");
+  a.href = printOut.url;
+  a.download = printOut.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(`İndirildi: ${printOut.name}`);
+}
+
+async function sharePrint() {
+  if (!printOut) return;
+  const file = new File([printOut.blob], printOut.name, { type: "image/png" });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: printOut.name });
+      return;
+    }
+  } catch (e) {
+    if (e?.name === "AbortError") return;
+  }
+  downloadPrint();
+}
+
 /* —— Araçlar menüsü —— */
 function openTools() {
   $("#toolGrid")?.classList.toggle("has-labels", !!state.settings.showLabels);
@@ -4457,6 +4877,10 @@ function onToolTile(id) {
       return exportGeo("gpx");
     case "kml":
       return exportGeo("kml");
+    case "scale":
+      return openScaleSheet();
+    case "windArrow":
+      return openWind();
     case "weather":
       closeSheets();
       return refreshWeather();
@@ -4735,8 +5159,71 @@ function bindUi() {
   // Yakınlık alarmı
   $("#btnAlarmSet")?.addEventListener("click", setAlarm);
   $("#btnAlarmClear")?.addEventListener("click", clearAlarm);
-  // Hızlı menüden yeni araçlar
-  $("#btnQuickShare")?.addEventListener("click", () => quickPoint && sharePoint(quickPoint));
+  // Ölçek ve çıktı
+  $$("#scaleChips .chip").forEach((b) =>
+    b.addEventListener("click", () => {
+      $("#scaleValue").value = b.dataset.scale;
+      savePrintOpts();
+      applyScreenScale(Number(b.dataset.scale));
+    })
+  );
+  $("#btnScaleApply")?.addEventListener("click", () => {
+    savePrintOpts();
+    applyScreenScale(Number($("#scaleValue").value));
+  });
+  $("#scaleValue")?.addEventListener("keydown", (e) => e.key === "Enter" && $("#btnScaleApply").click());
+  ["#scaleValue", "#printPaper", "#printOrient", "#printDpi", "#printInfo"].forEach((s) =>
+    $(s)?.addEventListener(s === "#scaleValue" ? "input" : "change", () => {
+      syncScaleSheet();
+      if (printFrameOn) drawPrintFrame();
+    })
+  );
+  $("#btnPrintFrame")?.addEventListener("click", startPrintFrame);
+  $("#btnPrintMake")?.addEventListener("click", makePrint);
+  $("#btnPrintBarMake")?.addEventListener("click", makePrint);
+  $("#btnPrintBarCancel")?.addEventListener("click", stopPrintFrame);
+  $("#btnPrintBarSettings")?.addEventListener("click", openScaleSheet);
+  $("#btnPrintDownload")?.addEventListener("click", downloadPrint);
+  $("#btnPrintShare")?.addEventListener("click", sharePrint);
+  $("#btnPrintPrint")?.addEventListener("click", () => {
+    if (!printOut) return;
+    if (!openPrintWindow(printOut.url, printOut.out, printOut.name)) toast("Yazdırma penceresi açılamadı — PNG indirip yazdırın");
+  });
+  map.on("move", () => printFrameOn && drawPrintFrame());
+  map.on("zoomend moveend", () => $("#sheetScale")?.classList.contains("open") && syncScaleSheet());
+
+  // Rüzgar oku
+  $("#btnWindDraw")?.addEventListener("click", drawWindFromSheet);
+  $("#btnWindRefresh")?.addEventListener("click", () => refreshWindNow());
+  $("#btnWindClear")?.addEventListener("click", clearWindArrow);
+  $("#windSrc")?.addEventListener("change", () => syncSrcInput("#windSrc"));
+  $("#btnQuickWind")?.addEventListener("click", () => quickPoint && openWind(quickPoint));
+  $("#infoWind")?.addEventListener("click", () => openWind());
+  // Ölçüm sonucundaki koordinatları kopyala
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".pt-list [data-copy]");
+    if (b) copyText(b.dataset.copy);
+  });
+  // Çalışma çubuğunun yüksekliği: yüzen düğmeler onun üstüne çıksın
+  const syncWorkbar = () => {
+    const h = Math.max(0, ...$$(".draw-bar").filter((b) => !b.hidden).map((b) => b.offsetHeight));
+    document.documentElement.style.setProperty("--wb", h ? `${h + 10}px` : "0px");
+    // Alt bilgi şeridi + araç çubuğu yüksekliği (uyarı balonu bunun üstünde dursun)
+    const bh = ["#infoStrip", "#toolbar"].reduce((s, q) => s + ($(q)?.offsetHeight || 0), 0);
+    document.documentElement.style.setProperty("--bh", `${bh}px`);
+  };
+  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncWorkbar) : null;
+  const mo = new MutationObserver(syncWorkbar);
+  $$(".draw-bar").forEach((b) => {
+    ro?.observe(b);
+    mo.observe(b, { attributes: true, attributeFilter: ["hidden"] });
+  });
+  ["#infoStrip", "#toolbar"].forEach((q) => $(q) && ro?.observe($(q)));
+  mo.observe($("#app"), { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("resize", syncWorkbar);
+  requestAnimationFrame(syncWorkbar);
+
+  // Hızlı menüden yeni araçlar  $("#btnQuickShare")?.addEventListener("click", () => quickPoint && sharePoint(quickPoint));
   $("#btnQuickAlarm")?.addEventListener("click", () => quickPoint && openAlarm(quickPoint));
   $("#btnQuickConvert")?.addEventListener("click", () => quickPoint && openConvert(quickPoint));
 
@@ -5199,6 +5686,7 @@ async function boot() {
   bindUi();
   applyChromeHidden(!!state.settings.chromeHidden);
   applyNight(!!state.settings.night);
+  watchImageryPlaceholders(map);
   startGps();
   registerSw();
   requestWakeLock();

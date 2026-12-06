@@ -97,6 +97,13 @@
       <button type="button" class="btn danger" id="btnNavStop">Durdur</button>
     </div>
 
+    <div class="draw-bar" id="printBar" hidden>
+      <span class="track-live" id="printLive">Çerçeve</span>
+      <button type="button" class="btn" id="btnPrintBarSettings">Ayarlar</button>
+      <button type="button" class="btn danger" id="btnPrintBarCancel">Kapat</button>
+      <button type="button" class="btn accent" id="btnPrintBarMake">Çıktı al</button>
+    </div>
+
     <div class="draw-bar" id="trackBar" hidden>
       <span class="track-live" id="trackLive">İz…</span>
       <button type="button" id="btnTrackCancel" class="btn danger">İptal</button>
@@ -578,6 +585,7 @@
         <button type="button" class="btn" id="btnQuickAlarm">Yakınlık alarmı</button>
         <button type="button" class="btn" id="btnQuickConvert">Koordinat çevir</button>
         <button type="button" class="btn" id="btnQuickShare">Paylaş</button>
+        <button type="button" class="btn" id="btnQuickWind">Rüzgar oku</button>
       </div>
     </div>
   </div>
@@ -709,6 +717,7 @@
         <button type="button" class="tool-tile" data-tool="alarm"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span>Yakınlık alarmı</span></button>
         <button type="button" class="tool-tile" data-tool="compass"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 5 2.5 7h-5z" fill="currentColor"/><path d="m12 19-2.5-7h5z"/></svg><span>Pusula</span></button>
         <button type="button" class="tool-tile" data-tool="compassFollow" id="toolCompassFollow"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/><path d="M12 1.5v2.5"/></svg><span>Yöne döndür</span></button>
+        <button type="button" class="tool-tile" data-tool="windArrow"><svg viewBox="0 0 24 24"><path d="M4 19 17 6"/><path d="M10 6h7v7"/><path d="M3 9h5M6 4h3M14 20h5" stroke-dasharray="2 2"/></svg><span>Rüzgar oku</span></button>
         <button type="button" class="tool-tile" data-tool="weather"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg><span>Hava / rüzgar</span></button>
         <button type="button" class="tool-tile" data-tool="shareGps"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></svg><span>Konumumu paylaş</span></button>
       </div>
@@ -718,6 +727,7 @@
         <button type="button" class="tool-tile" data-tool="grid" id="toolGridOverlay"><svg viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span>MGRS ızgara</span></button>
         <button type="button" class="tool-tile" data-tool="labels" id="toolLabels"><svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8" r="1.4"/></svg><span>Etiketler</span></button>
         <button type="button" class="tool-tile" data-tool="share"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg><span>Merkezi paylaş</span></button>
+        <button type="button" class="tool-tile" data-tool="scale"><svg viewBox="0 0 24 24"><path d="M3 16h18v4H3z"/><path d="M7 16v2M11 16v2M15 16v2M19 16v2"/><path d="M6 4h12l-3 8H9z"/></svg><span>Ölçek ve çıktı</span></button>
         <button type="button" class="tool-tile" data-tool="photo"><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Fotoğraf</span></button>
         <button type="button" class="tool-tile" data-tool="gpx"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg><span>GPX</span></button>
         <button type="button" class="tool-tile" data-tool="kml"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg><span>KML</span></button>
@@ -847,6 +857,129 @@
         <button type="button" class="btn" id="btnConvNav">Git</button>
         <button type="button" class="btn accent" id="btnConvSave">Nokta kaydet</button>
       </div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheetScale">
+    <div class="sheet-head">
+      <h2>Ölçek ve çıktı</h2>
+      <button type="button" class="btn icon close-sheet">✕</button>
+    </div>
+    <div class="sheet-body">
+      <div class="scale-now">Ekranda şu an <strong id="scaleNow">—</strong></div>
+      <div class="tool-group-title">Hazır ölçekler</div>
+      <div class="chip-row" id="scaleChips">
+        <button type="button" class="chip" data-scale="1000">1:1.000</button>
+        <button type="button" class="chip" data-scale="2000">1:2.000</button>
+        <button type="button" class="chip" data-scale="5000">1:5.000</button>
+        <button type="button" class="chip" data-scale="10000">1:10.000</button>
+        <button type="button" class="chip" data-scale="25000">1:25.000</button>
+        <button type="button" class="chip" data-scale="50000">1:50.000</button>
+        <button type="button" class="chip" data-scale="100000">1:100.000</button>
+        <button type="button" class="chip" data-scale="250000">1:250.000</button>
+      </div>
+      <div class="tool-group-title">Elle</div>
+      <div class="scale-input-row">
+        <span class="scale-prefix">1 :</span>
+        <input type="number" id="scaleValue" inputmode="numeric" min="100" max="5000000" step="100" value="25000" aria-label="Ölçek paydası" />
+        <button type="button" class="btn" id="btnScaleApply">Ekrana uygula</button>
+      </div>
+      <p class="hint" id="scaleHint">—</p>
+
+      <div class="tool-group-title">Ölçekli çıktı (kâğıtta birebir)</div>
+      <div class="field-row">
+        <div class="field">
+          <label>Kâğıt</label>
+          <select id="printPaper">
+            <option value="A5">A5</option>
+            <option value="A4" selected>A4</option>
+            <option value="A3">A3</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Yön</label>
+          <select id="printOrient">
+            <option value="portrait">Dikey</option>
+            <option value="landscape">Yatay</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Çözünürlük</label>
+          <select id="printDpi">
+            <option value="150">150 dpi (hızlı)</option>
+            <option value="200" selected>200 dpi</option>
+            <option value="300">300 dpi (keskin)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Kapladığı alan</label>
+          <div class="field-static" id="printExtent">—</div>
+        </div>
+      </div>
+      <div class="check-row">
+        <label><input type="checkbox" id="printInfo" checked /> Ölçek çubuğu, kuzey ve bilgi kutusu</label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="btnPrintFrame">Çerçeveyi haritada göster</button>
+        <button type="button" class="btn accent" id="btnPrintMake">Çıktı al</button>
+      </div>
+      <p class="hint" style="margin-top:10px">Ekran ölçeği yaklaşıktır (ekranın piksel yoğunluğuna bağlı). Kâğıtta tam ölçek için <strong>Çıktı al</strong> kullanın ve yazdırırken “%100 / gerçek boyut” seçin.</p>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheetPrintOut">
+    <div class="sheet-head">
+      <h2>Ölçekli çıktı hazır</h2>
+      <button type="button" class="btn icon close-sheet">✕</button>
+    </div>
+    <div class="sheet-body">
+      <img id="printPreview" class="print-preview" alt="Çıktı önizleme" />
+      <div class="result-box" id="printOutInfo"></div>
+      <div class="actions">
+        <button type="button" class="btn accent" id="btnPrintDownload">PNG indir</button>
+        <button type="button" class="btn" id="btnPrintPrint">Yazdır</button>
+        <button type="button" class="btn" id="btnPrintShare">Paylaş</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheetWind">
+    <div class="sheet-head">
+      <h2>Rüzgar istikameti</h2>
+      <button type="button" class="btn icon close-sheet">✕</button>
+    </div>
+    <div class="sheet-body">
+      <div class="result-box" id="windNow">Rüzgar bilgisi alınıyor…</div>
+      <div class="field" style="margin-top:12px">
+        <label>Başlangıç</label>
+        <select id="windSrc"></select>
+        <input type="text" id="windSrcCoord" class="hidden" placeholder="MGRS / enlem boylam / UTM" />
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>Uzunluk (m)</label>
+          <input type="number" id="windLen" value="500" min="10" max="50000" step="10" inputmode="numeric" />
+        </div>
+        <div class="field">
+          <label>Yön</label>
+          <select id="windWay">
+            <option value="to">Estiği yöne (rüzgar altı)</option>
+            <option value="from">Geldiği yöne (rüzgar üstü)</option>
+          </select>
+        </div>
+      </div>
+      <div class="check-row">
+        <label><input type="checkbox" id="windCone" checked /> Yayılma konisi (±15°)</label>
+        <label><input type="checkbox" id="windLabel" /> Bilgi etiketi</label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn accent" id="btnWindDraw">Çiz</button>
+        <button type="button" class="btn" id="btnWindRefresh">Rüzgarı yenile</button>
+        <button type="button" class="btn danger" id="btnWindClear">Kaldır</button>
+      </div>
+      <p class="hint" style="margin-top:10px">Konumum seçiliyse ok, sen yürüdükçe konumunla birlikte taşınır.</p>
     </div>
   </div>
 
