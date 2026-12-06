@@ -249,7 +249,7 @@ html, body {
 .locate-fab {
   position: absolute;
   right: 12px;
-  bottom: calc(200px + var(--safe-bottom));
+  bottom: calc(218px + var(--safe-bottom));
   z-index: 1200;
   width: 48px;
   height: 48px;
@@ -265,7 +265,7 @@ html, body {
 .go-fab {
   position: absolute;
   right: 12px;
-  bottom: calc(260px + var(--safe-bottom));
+  bottom: calc(278px + var(--safe-bottom));
   z-index: 1200;
   width: 48px;
   height: 48px;
@@ -516,7 +516,7 @@ body.screenshot-mode .maplibregl-ctrl {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(198px + var(--safe-bottom));
+  bottom: calc(216px + var(--safe-bottom));
   z-index: 950;
   display: flex;
   gap: 6px;
@@ -857,7 +857,7 @@ body.screenshot-mode .maplibregl-ctrl {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(200px + var(--safe-bottom));
+  bottom: calc(218px + var(--safe-bottom));
   transform: translateX(-50%) translateY(20px);
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -910,6 +910,7 @@ body.screenshot-mode .maplibregl-ctrl {
 }
 .map-label.multi {
   white-space: normal;
+  width: max-content;
   max-width: 200px;
   text-align: center;
 }
@@ -1034,3 +1035,105 @@ body.screenshot-mode .maplibregl-ctrl {
   }
   .info-strip .full { grid-column: auto; }
 }
+
+/* —— Rüzgar rozeti —— */
+.wind-badge {
+  position: absolute;
+  left: 10px;
+  top: 86px;
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(26, 35, 50, 0.9);
+  color: #7fd0ff;
+  font: 700 12px var(--font);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+.wind-badge[hidden] { display: none !important; }
+.map-wrap.view-3d .wind-badge { top: 12px; }
+.wind-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(127, 208, 255, 0.15);
+  font-size: 14px;
+  line-height: 1;
+  transition: transform 0.2s linear;
+}
+.info-strip .wind-val { color: #7fd0ff; }
+body.screenshot-mode .wind-badge { visibility: hidden !important; }
+
+/* —— Ölçüm / navigasyon çubukları —— */
+.nav-bar { align-items: center; max-width: 94vw; }
+.nav-bar .track-live { color: #ffb4a8; white-space: normal; }
+.nav-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #e85d4a;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  transition: transform 0.2s linear;
+}
+#measureBar { flex-wrap: wrap; justify-content: center; max-width: 94vw; }
+#app.chrome-hidden #navBar { bottom: calc(64px + var(--safe-bottom)); }
+
+/* —— Etiket ekleri —— */
+.map-label .label-offset { transform: translate(0, -22px); }
+.map-label .grid-num {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fff;
+  opacity: 0.9;
+}
+.map3d-label {
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.gps-dot-3d {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #4a9fd4;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 6px rgba(74, 159, 212, 0.25);
+}
+
+.quick-info {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #ffb4a8;
+}
+.seg-list {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  max-height: 140px;
+  overflow-y: auto;
+}
+.profile-canvas {
+  width: 100%;
+  height: 190px;
+  display: block;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+#btnCompassFollow.active { background: var(--accent); border-color: var(--accent); }

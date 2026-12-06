@@ -135,6 +135,171 @@ export function slopePercent(centerElev, samples) {
   return max;
 }
 
+/** Toplam yol uzunluğu (m) — pts [{lat,lon}] */
+export function pathLength(pts) {
+  if (!pts || pts.length < 2) return 0;
+  let t = 0;
+  for (let i = 1; i < pts.length; i++) {
+    t += distanceM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+  }
+  return t;
+}
+
+/** Kapalı çokgen çevresi (m) */
+export function perimeterLength(pts) {
+  if (!pts || pts.length < 2) return 0;
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  return pathLength(pts) + distanceM(b.lat, b.lon, a.lat, a.lon);
+}
+
+const COMPASS_16 = [
+  "K", "KKD", "KD", "DKD", "D", "DGD", "GD", "GGD",
+  "G", "GGB", "GB", "BGB", "B", "BKB", "KB", "KKB",
+];
+
+/** 0..360 derece → 16'lı pusula adı (K, KD, D, ...) */
+export function compassName(deg) {
+  const i = Math.round((((deg % 360) + 360) % 360) / 22.5) % 16;
+  return COMPASS_16[i];
+}
+
+/** Rüzgarın geldiği yön (meteorolojik) → Türkçe rüzgar adı */
+export function windNameTr(deg) {
+  // K, KD, D, GD, G, GB, B, KB
+  const order = ["Yıldız", "Poyraz", "Gündoğusu", "Keşişleme", "Kıble", "Lodos", "Günbatısı", "Karayel"];
+  const i = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return order[i];
+}
+
+/** Derece → D° M' S.s" */
+export function toDms(value, isLat) {
+  const hemi = isLat ? (value >= 0 ? "K" : "G") : value >= 0 ? "D" : "B";
+  const v = Math.abs(value);
+  let d = Math.floor(v);
+  let m = Math.floor((v - d) * 60);
+  let s = ((v - d) * 60 - m) * 60;
+  if (s >= 59.995) {
+    s = 0;
+    m += 1;
+  }
+  if (m >= 60) {
+    m = 0;
+    d += 1;
+  }
+  return `${d}°${String(m).padStart(2, "0")}'${s.toFixed(2).padStart(5, "0")}"${hemi}`;
+}
+
+/* —— UTM (WGS84) —— */
+const UTM_A = 6378137;
+const UTM_F = 1 / 298.257223563;
+const UTM_K0 = 0.9996;
+const UTM_E2 = UTM_F * (2 - UTM_F);
+const UTM_EP2 = UTM_E2 / (1 - UTM_E2);
+
+export function utmZoneFor(lat, lon) {
+  let zone = Math.floor((lon + 180) / 6) + 1;
+  if (lat >= 56 && lat < 64 && lon >= 3 && lon < 12) zone = 32;
+  if (lat >= 72 && lat < 84) {
+    if (lon >= 0 && lon < 9) zone = 31;
+    else if (lon >= 9 && lon < 21) zone = 33;
+    else if (lon >= 21 && lon < 33) zone = 35;
+    else if (lon >= 33 && lon < 42) zone = 37;
+  }
+  return zone;
+}
+
+/** lat/lon → {zone, hemi, easting, northing}; zone zorlanabilir */
+export function toUtm(lat, lon, forceZone) {
+  const zone = forceZone || utmZoneFor(lat, lon);
+  const lon0 = deg2rad((zone - 1) * 6 - 180 + 3);
+  const φ = deg2rad(lat);
+  const λ = deg2rad(lon);
+  const N = UTM_A / Math.sqrt(1 - UTM_E2 * Math.sin(φ) ** 2);
+  const T = Math.tan(φ) ** 2;
+  const C = UTM_EP2 * Math.cos(φ) ** 2;
+  const A = Math.cos(φ) * (λ - lon0);
+  const e4 = UTM_E2 * UTM_E2;
+  const e6 = e4 * UTM_E2;
+  const M =
+    UTM_A *
+    ((1 - UTM_E2 / 4 - (3 * e4) / 64 - (5 * e6) / 256) * φ -
+      ((3 * UTM_E2) / 8 + (3 * e4) / 32 + (45 * e6) / 1024) * Math.sin(2 * φ) +
+      ((15 * e4) / 256 + (45 * e6) / 1024) * Math.sin(4 * φ) -
+      ((35 * e6) / 3072) * Math.sin(6 * φ));
+  const easting =
+    UTM_K0 *
+      N *
+      (A +
+        ((1 - T + C) * A ** 3) / 6 +
+        ((5 - 18 * T + T * T + 72 * C - 58 * UTM_EP2) * A ** 5) / 120) +
+    500000;
+  let northing =
+    UTM_K0 *
+    (M +
+      N *
+        Math.tan(φ) *
+        ((A * A) / 2 +
+          ((5 - T + 9 * C + 4 * C * C) * A ** 4) / 24 +
+          ((61 - 58 * T + T * T + 600 * C - 330 * UTM_EP2) * A ** 6) / 720));
+  const hemi = lat >= 0 ? "N" : "S";
+  if (lat < 0) northing += 10000000;
+  return { zone, hemi, easting, northing };
+}
+
+/** UTM → lat/lon */
+export function fromUtm(zone, hemi, easting, northing) {
+  const x = easting - 500000;
+  const y = hemi === "S" ? northing - 10000000 : northing;
+  const lon0 = deg2rad((zone - 1) * 6 - 180 + 3);
+  const e4 = UTM_E2 * UTM_E2;
+  const e6 = e4 * UTM_E2;
+  const M = y / UTM_K0;
+  const mu = M / (UTM_A * (1 - UTM_E2 / 4 - (3 * e4) / 64 - (5 * e6) / 256));
+  const e1 = (1 - Math.sqrt(1 - UTM_E2)) / (1 + Math.sqrt(1 - UTM_E2));
+  const φ1 =
+    mu +
+    ((3 * e1) / 2 - (27 * e1 ** 3) / 32) * Math.sin(2 * mu) +
+    ((21 * e1 * e1) / 16 - (55 * e1 ** 4) / 32) * Math.sin(4 * mu) +
+    ((151 * e1 ** 3) / 96) * Math.sin(6 * mu) +
+    ((1097 * e1 ** 4) / 512) * Math.sin(8 * mu);
+  const N1 = UTM_A / Math.sqrt(1 - UTM_E2 * Math.sin(φ1) ** 2);
+  const T1 = Math.tan(φ1) ** 2;
+  const C1 = UTM_EP2 * Math.cos(φ1) ** 2;
+  const R1 = (UTM_A * (1 - UTM_E2)) / (1 - UTM_E2 * Math.sin(φ1) ** 2) ** 1.5;
+  const D = x / (N1 * UTM_K0);
+  const lat =
+    φ1 -
+    ((N1 * Math.tan(φ1)) / R1) *
+      ((D * D) / 2 -
+        ((5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * UTM_EP2) * D ** 4) / 24 +
+        ((61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * UTM_EP2 - 3 * C1 * C1) * D ** 6) / 720);
+  const lon =
+    lon0 +
+    (D -
+      ((1 + 2 * T1 + C1) * D ** 3) / 6 +
+      ((5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * UTM_EP2 + 24 * T1 * T1) * D ** 5) / 120) /
+      Math.cos(φ1);
+  return { lat: rad2deg(lat), lon: rad2deg(lon) };
+}
+
+export function fmtUtm(lat, lon) {
+  const u = toUtm(lat, lon);
+  return `${u.zone}${u.hemi} ${Math.round(u.easting)} ${Math.round(u.northing)}`;
+}
+
+/** Süre (sn) → "1 sa 05 dk" / "12 dk 03 sn" */
+export function fmtDuration(sec) {
+  if (sec == null || !Number.isFinite(sec)) return "—";
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h) return `${h} sa ${String(m).padStart(2, "0")} dk`;
+  if (m) return `${m} dk ${String(r).padStart(2, "0")} sn`;
+  return `${r} sn`;
+}
+
 export function fmtCoord(lat, lon, digits = 6) {
   if (lat == null || lon == null) return "—";
   return `${lat.toFixed(digits)}, ${lon.toFixed(digits)}`;

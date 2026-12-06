@@ -41,6 +41,10 @@
         <span class="north-needle" id="northNeedle">⬆</span>
         <span class="north-label">K</span>
       </button>
+      <button type="button" class="wind-badge" id="windBadge" hidden title="Rüzgar">
+        <span class="wind-arrow" id="windArrow" aria-hidden="true">↑</span>
+        <span id="windText">—</span>
+      </button>
       <div class="pitch-fabs" id="pitchFabs" hidden>
         <button type="button" class="pitch-fab" id="btnPitchUp" title="Daha eğik" aria-label="Eğimi artır">︽</button>
         <button type="button" class="pitch-fab" id="btnPitchDown" title="Daha düz" aria-label="Eğimi azalt">︾</button>
@@ -63,6 +67,20 @@
       <button type="button" class="btn accent" id="btnDrawSave">Kaydet</button>
     </div>
 
+    <div class="draw-bar" id="measureBar" hidden>
+      <span class="track-live" id="measureLive">0 nokta</span>
+      <button type="button" class="btn" id="btnMeasureCenter" title="Merkezi (+) nokta olarak ekle">＋ Merkez</button>
+      <button type="button" class="btn" id="btnMeasureUndo">Geri</button>
+      <button type="button" class="btn danger" id="btnMeasureCancel">İptal</button>
+      <button type="button" class="btn accent" id="btnMeasureFinish">Bitir</button>
+    </div>
+
+    <div class="draw-bar nav-bar" id="navBar" hidden>
+      <span class="nav-arrow" id="navArrow" aria-hidden="true">↑</span>
+      <span class="track-live" id="navLive">Hedef…</span>
+      <button type="button" class="btn danger" id="btnNavStop">Durdur</button>
+    </div>
+
     <div class="draw-bar" id="trackBar" hidden>
       <span class="track-live" id="trackLive">İz…</span>
       <button type="button" id="btnTrackCancel" class="btn danger">İptal</button>
@@ -77,6 +95,9 @@
       <div><span class="label">Rakım </span><span class="val" id="infoElev">—</span></div>
       <div><span class="label">Eğim </span><span class="val" id="infoSlope">—</span></div>
       <div class="full"><span class="label">Hava </span><span class="val" id="infoWeather">—</span></div>
+      <div class="full"><span class="label">Rüzgar </span><span class="val wind-val" id="infoWind">—</span></div>
+      <div class="hidden" id="rowMotion"><span class="label">Hız/Yön </span><span class="val" id="infoMotion">—</span></div>
+      <div class="hidden" id="rowCompass"><span class="label">Pusula </span><span class="val" id="infoCompass">—</span></div>
     </div>
 
     <nav class="toolbar" id="toolbar">
@@ -121,6 +142,12 @@
         <span class="layer-item-title">3D arazi</span>
         <span class="layer-item-desc">Eğimli görünüm + yükseklik kabartması</span>
       </button>
+
+      <p class="layer-section-label">Katman üstü</p>
+      <button type="button" class="layer-item" id="btnGrid" aria-pressed="false">
+        <span class="layer-item-title">MGRS / UTM ızgara</span>
+        <span class="layer-item-desc">1 km · 10 km · 100 km kareler (zoom’a göre)</span>
+      </button>
     </div>
   </div>
 
@@ -133,7 +160,7 @@
       <div class="field">
         <label>Kaynak</label>
         <select id="measureMode">
-          <option value="map">Haritada iki nokta</option>
+          <option value="map">Haritada noktalar (Bitir’e kadar)</option>
           <option value="saved">Kayıtlı noktalardan</option>
           <option value="gps-map">Konumum → haritada seç</option>
         </select>
@@ -430,7 +457,16 @@
         <button type="button" class="btn" id="btnImport">İçe Aktar</button>
         <button type="button" class="btn danger" id="btnClearAll">Tümünü Sil</button>
       </div>
-      <input type="file" id="importFile" accept="application/json,.json,.txt,text/plain" class="hidden" />
+      <div class="actions" style="margin-bottom:14px">
+        <button type="button" class="btn" id="btnExportGpx">GPX dışa aktar</button>
+        <button type="button" class="btn" id="btnExportKml">KML dışa aktar</button>
+      </div>
+      <p class="hint">İçe Aktar: MKSI .json, GPX, KML ve GeoJSON dosyalarını okur.</p>
+      <div class="actions" style="margin-bottom:14px">
+        <button type="button" class="btn" id="btnCompass">Pusula</button>
+        <button type="button" class="btn" id="btnCompassFollow">Pusula modu (harita döner)</button>
+      </div>
+      <input type="file" id="importFile" accept="application/json,.json,.txt,text/plain,.gpx,.kml,.geojson,application/gpx+xml,application/vnd.google-earth.kml+xml" class="hidden" />
 
       <div class="field">
         <label>Ara</label>
@@ -482,6 +518,7 @@
       </div>
       <div class="actions">
         <button type="button" class="btn accent" id="btnResultSave">Kaydet</button>
+        <button type="button" class="btn" id="btnResultProfile">⛰ Rakım profili</button>
         <button type="button" class="btn danger" id="btnResultClear">Temizle</button>
       </div>
     </div>
@@ -495,7 +532,10 @@
           <span class="val copyable mono" id="quickMgrs" title="MGRS kopyala">—</span>
           <span class="val copyable" id="quickLat" title="Enlem kopyala">—</span>
           <span class="val copyable" id="quickLon" title="Boylam kopyala">—</span>
+          <span class="val copyable" id="quickDms" title="DMS kopyala">—</span>
+          <span class="val copyable" id="quickUtm" title="UTM kopyala">—</span>
         </div>
+        <div class="quick-info" id="quickInfo"></div>
       </div>
       <button type="button" class="btn icon close-sheet">✕</button>
     </div>
@@ -508,7 +548,9 @@
         <button type="button" class="btn" id="btnQuickArea">Alan köşesi</button>
         <button type="button" class="btn" id="btnQuickPoint">Nokta kaydet</button>
         <button type="button" class="btn" id="btnQuickParsel">Parsel</button>
-        <button type="button" class="btn" id="btnQuickWeather">Hava</button>
+        <button type="button" class="btn" id="btnQuickWeather">Hava / Rüzgar</button>
+        <button type="button" class="btn" id="btnQuickNav">Hedefe git</button>
+        <button type="button" class="btn" id="btnQuickProject">Projeksiyon</button>
       </div>
     </div>
   </div>
@@ -577,6 +619,46 @@
         <button type="button" class="btn accent" id="btnEditShapeSave">Kaydet</button>
         <button type="button" class="btn danger" id="btnEditShapeDelete">Sil</button>
       </div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheetProjection">
+    <div class="sheet-head">
+      <h2>Nokta projeksiyonu</h2>
+      <button type="button" class="btn icon close-sheet">✕</button>
+    </div>
+    <div class="sheet-body">
+      <p class="hint">Başlangıç: <span class="mono" id="projFrom">—</span><br/>İstikamet (6400 milyem) ve mesafe ile yeni nokta hesaplanır.</p>
+      <div class="field-row">
+        <div class="field">
+          <label>İstikamet (milyem)</label>
+          <input type="number" id="projMil" value="1600" min="0" max="6399" step="1" />
+        </div>
+        <div class="field">
+          <label>Mesafe (m)</label>
+          <input type="number" id="projDist" value="1000" min="1" step="1" />
+        </div>
+      </div>
+      <div class="field">
+        <label>İsim</label>
+        <input type="text" id="projName" placeholder="örn. Hedef-1" maxlength="64" />
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="btnProjPreview">Göster</button>
+        <button type="button" class="btn accent" id="btnProjSave">Nokta olarak kaydet</button>
+      </div>
+      <div class="result-box" id="projResult"></div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheetProfile">
+    <div class="sheet-head">
+      <h2 id="profileTitle">Rakım profili</h2>
+      <button type="button" class="btn icon close-sheet">✕</button>
+    </div>
+    <div class="sheet-body">
+      <canvas id="profileCanvas" class="profile-canvas"></canvas>
+      <div class="result-box" id="profileStats">—</div>
     </div>
   </div>
 

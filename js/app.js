@@ -7,7 +7,21 @@ import {
   fmtArea,
   circleArea,
   polygonArea,
+  pathLength,
+  perimeterLength,
+  compassName,
+  windNameTr,
+  degToMil,
+  bearingDeg,
+  toDms,
+  fmtUtm,
+  toUtm,
+  fromUtm,
+  utmZoneFor,
+  fmtDuration,
 } from "./geo.js";
+import { toGpx, toKml, parseGeoText } from "./gpx.js";
+import { snapshot2d, snapshot3d } from "./snapshot.js";
 import {
   loadState,
   saveState,
@@ -16,7 +30,7 @@ import {
   downloadJson,
   exportFileName,
 } from "./storage.js";
-import { getSlopeNear, getWeather } from "./weather.js";
+import { getSlopeNear, getWeather, getElevationProfile } from "./weather.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -68,6 +82,17 @@ let trackPts = [];
 let trackLine = null;
 let wakeLockSentinel = null;
 let quickPoint = null;
+let lastWeather = null;
+let navTarget = null; // { lat, lon, name }
+let navLayer = null;
+let deviceHeading = null; // derece, pusula
+let compassFollow = false;
+let gridLayer = null;
+let map3dLabelMarkers = [];
+let map3dGpsMarker = null;
+let trackTimes = [];
+let trackAlts = [];
+let profileData = null;
 
 function toast(msg, ms = 2200) {
   const el = $("#toast");
@@ -419,6 +444,11 @@ function closeSheets() {
 
 /** Kullanıcı X / arka plan ile kapattı: kaydedilmemiş işlemi iptal et */
 function userCloseSheets() {
+  // Profil, kaydedilmemiş bir sonuçtan açıldıysa sonuca geri dön
+  if ($("#sheetProfile")?.classList.contains("open") && pendingShape) {
+    openSheet("#sheetResult");
+    return;
+  }
   const resultOpen = $("#sheetResult")?.classList.contains("open");
   const nameOpen = $("#sheetName")?.classList.contains("open");
   const toolSheetOpen = [
@@ -606,9 +636,13 @@ function setTool(name) {
 }
 
 function cancelPick() {
+  const wasMulti = pickMode === "measureMulti";
   pickMode = null;
   drawing = false;
   measurePts = [];
+  const bar = $("#measureBar");
+  if (bar) bar.hidden = true;
+  if (wasMulti) map?.doubleClickZoom?.enable();
 }
 
 function clearTemp() {
@@ -841,6 +875,7 @@ function buildOverlayCollections() {
       pushLine(sh.pts, color, sh.type === "track" ? 4 : 3);
     }
   }
+  if (navTarget && lastGps) pushLine([lastGps, navTarget], "#e85d4a", 3);
   if (areaPts?.length >= 2) pushLine(areaPts, "#4a9fd4", 2);
   if (measurePts?.length >= 2) pushLine(measurePts, "#e8b84a", 2);
 
@@ -872,6 +907,8 @@ function sync3dOverlays() {
   if (map3d.getSource("mksi-lines")) map3d.getSource("mksi-lines").setData(lines);
   if (map3d.getSource("mksi-fills")) map3d.getSource("mksi-fills").setData(fills);
   sync3dPoints();
+  sync3dLabels();
+  sync3dGps();
 }
 
 function ensure3dPointLayers() {
@@ -941,25 +978,42 @@ function ensure3dPointLayers() {
       },
     });
   }
-  if (!map3d.getLayer("mksi-points-label")) {
-    map3d.addLayer({
-      id: "mksi-points-label",
-      type: "symbol",
-      source: "mksi-points",
-      layout: {
-        "text-field": ["get", "name"],
-        "text-size": 12,
-        "text-offset": [0, 1.2],
-        "text-anchor": "top",
-      },
-      paint: {
-        "text-color": "#f2f5f8",
-        "text-halo-color": "#0f1419",
-        "text-halo-width": 1.5,
-      },
-    });
-  }
   sync3dOverlays();
+}
+
+/** 2D'deki tüm yazı etiketlerini (isim, mesafe, alan…) 3D'ye HTML işaret olarak taşı */
+function sync3dLabels() {
+  map3dLabelMarkers.forEach((m) => m.remove());
+  map3dLabelMarkers = [];
+  if (!map3d || typeof maplibregl === "undefined") return;
+  const add = (layer) =>
+    layer?.eachLayer((l) => {
+      if (!(l instanceof L.Marker)) return;
+      const html = l.options.icon?.options?.html;
+      if (!html) return;
+      const ll = l.getLatLng();
+      const el = document.createElement("div");
+      el.className = "map3d-label";
+      el.innerHTML = html;
+      const mk = new maplibregl.Marker({ element: el, anchor: "top-left" })
+        .setLngLat([ll.lng, ll.lat])
+        .addTo(map3d);
+      map3dLabelMarkers.push(mk);
+    });
+  add(savedLayer);
+  add(tempLayer);
+  if (navLayer) add(navLayer);
+}
+
+function sync3dGps() {
+  if (!map3d || typeof maplibregl === "undefined" || !lastGps) return;
+  if (!map3dGpsMarker) {
+    const el = document.createElement("div");
+    el.className = "gps-dot-3d";
+    map3dGpsMarker = new maplibregl.Marker({ element: el }).setLngLat([lastGps.lon, lastGps.lat]).addTo(map3d);
+  } else {
+    map3dGpsMarker.setLngLat([lastGps.lon, lastGps.lat]);
+  }
 }
 
 function loadBrandImage() {
@@ -1086,13 +1140,18 @@ function enable3dView() {
       const cc = map3d.getCenter();
       updateInfo(cc.lat, cc.lng, { fromMap: true });
       persist();
+      scheduleWeather();
     });
     map3d.on("pitchend", () => persist());
-    map3d.on("rotate", syncNorthNeedle);
+    map3d.on("rotate", () => {
+      syncNorthNeedle();
+      syncWindBadge();
+    });
     map3d.on("click", (e) => {
       if (e.originalEvent?.defaultPrevented) return;
+      if (!map3d.getLayer("mksi-points-circle")) return;
       const feats = map3d.queryRenderedFeatures(e.point, {
-        layers: ["mksi-points-circle", "mksi-points-label"],
+        layers: ["mksi-points-circle"],
       });
       if (feats?.length) {
         const id = feats[0].properties?.id;
@@ -1108,6 +1167,7 @@ function enable3dView() {
   state.settings.view3d = true;
   syncLayerUi();
   syncNorthNeedle();
+  syncWindBadge();
   setTimeout(() => map3d?.resize(), 100);
   persist();
   toast("3D: iki parmakla eğ / çevir");
@@ -1124,6 +1184,8 @@ function disable3dView() {
     if (typeof map.setBearing === "function") map.setBearing(bearing);
     map3d.remove();
     map3d = null;
+    map3dLabelMarkers = [];
+    map3dGpsMarker = null;
   }
   const el = $("#map3d");
   if (el) {
@@ -1171,25 +1233,73 @@ function resetNorth() {
   toast("Kuzey");
 }
 
+function screenshotHud() {
+  const c = getViewCenter();
+  const lines = [
+    { text: `MKSI · ${fmtDateTime()}`, color: "#e8b84a", bold: true },
+    { text: `Merkez ${toMgrs(c.lat, c.lon)}`, color: "#e8eef4", bold: true },
+    { text: `${c.lat.toFixed(6)}, ${c.lon.toFixed(6)} · UTM ${fmtUtm(c.lat, c.lon)}`, color: "#b8c4d2" },
+  ];
+  const elev = $("#infoElev")?.textContent;
+  const slope = $("#infoSlope")?.textContent;
+  if (elev && elev !== "—" && elev !== "çevrimdışı") {
+    lines.push({ text: `Rakım ${elev}${slope && slope !== "—" ? ` · eğim ${slope}` : ""}`, color: "#b8c4d2" });
+  }
+  const wi = windInfo(lastWeather);
+  if (wi) {
+    lines.push({
+      text: `Rüzgar ${wi.speed} m/s${wi.gust != null ? ` (hamle ${wi.gust})` : ""} · ${wi.fromName} yönünden → ${wi.toName} · ${Math.round(wi.from)}° / ${wi.fromMil} mil · ${wi.local}`,
+      color: "#7fd0ff",
+      wind: true,
+    });
+    lines.push({
+      text: `${lastWeather.desc}, ${lastWeather.temp}°C, nem %${lastWeather.humidity}`,
+      color: "#b8c4d2",
+    });
+  }
+  if (navTarget && lastGps) {
+    const d = distanceM(lastGps.lat, lastGps.lon, navTarget.lat, navTarget.lon);
+    const m = bearingMil(lastGps.lat, lastGps.lon, navTarget.lat, navTarget.lon);
+    lines.push({ text: `Hedef ${navTarget.name || ""}: ${fmtDist(d)} · ${m} mil`, color: "#ffb4a8" });
+  }
+  return { lines, wind: wi ? { dir: wi.from } : null };
+}
+
 async function takeScreenshot() {
-  document.body.classList.add("screenshot-mode");
-  toast("Yüksek kalite hazırlanıyor…");
-  let savedBearing = null;
+  toast("Fotoğraf hazırlanıyor…");
+  const dpr = window.devicePixelRatio || 1;
+  const scale = Math.min(4, Math.max(2, Math.ceil(dpr * 1.5)));
+  const hud = screenshotHud();
   try {
+    let canvas;
+    let tag = "";
     if (view3dActive()) {
       sync3dOverlays();
-      map3d.resize();
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      await new Promise((r) => setTimeout(r, 220));
-      const stamped = await stampBrandOnCanvas(map3d.getCanvas());
-      await downloadCanvasPng(
-        stamped,
-        `MKSI_3D_${dateStamp()}_${stamped.width}x${stamped.height}.png`
-      );
-      toast(`Kaydedildi (${stamped.width}×${stamped.height})`);
+      canvas = await snapshot3d(map3d, { scale, hud });
+      tag = "3D_";
+    } else {
+      map.invalidateSize(false);
+      canvas = await snapshot2d(map, { scale, hud });
+    }
+    const stamped = await stampBrandOnCanvas(canvas);
+    await downloadCanvasPng(stamped, `MKSI_${tag}${dateStamp()}_${stamped.width}x${stamped.height}.png`);
+    toast(`Fotoğraf kaydedildi (${stamped.width}×${stamped.height})`);
+    return;
+  } catch (err) {
+    console.error("snapshot", err);
+    if (view3dActive()) {
+      toast("3D fotoğraf alınamadı");
       return;
     }
+  }
+  // Yedek yol: html2canvas
+  await takeScreenshotHtml2Canvas();
+}
 
+async function takeScreenshotHtml2Canvas() {
+  document.body.classList.add("screenshot-mode");
+  let savedBearing = null;
+  try {
     if (typeof html2canvas !== "function") {
       toast("Ekran görüntüsü yüklenemedi");
       return;
@@ -1438,7 +1548,7 @@ function labelAreaShape(layer, pts, area, name) {
     layer,
     c.lat,
     c.lon,
-    `${nameHtml}Alan: <span class="hl">${fmtArea(area)}</span>`,
+    `${nameHtml}Alan: <span class="hl">${fmtArea(area)}</span><br/>Çevre: <span class="hl">${fmtDist(perimeterLength(pts))}</span>`,
     true
   );
 }
@@ -1457,6 +1567,8 @@ function showResult(title, html, suggestedName) {
       initSwatches("#resultSwatches", "#resultColor");
     }
   }
+  const prof = $("#btnResultProfile");
+  if (prof) prof.hidden = !shapeLinePts(pendingShape);
   openSheet("#sheetResult");
 }
 
@@ -1513,9 +1625,12 @@ function initMap() {
     const c = map.getCenter();
     updateInfo(c.lat, c.lng, { fromMap: true });
     persist();
+    scheduleWeather();
+    syncGrid();
   });
   map.on("rotate", () => {
     syncNorthNeedle();
+    syncWindBadge();
     clearTimeout(rotatePersistTimer);
     rotatePersistTimer = setTimeout(() => persist(), 400);
   });
@@ -1576,6 +1691,11 @@ function syncLayerUi(name = state.settings.layer) {
   $$("#layerList .layer-item").forEach((b) =>
     b.classList.toggle("active", b.dataset.layer === name)
   );
+  const grid = $("#btnGrid");
+  if (grid) {
+    grid.classList.toggle("active", !!state.settings.grid);
+    grid.setAttribute("aria-pressed", state.settings.grid ? "true" : "false");
+  }
   const on = !!state.settings.view3d;
   ["#btnView3d", "#btnView3dTop"].forEach((sel) => {
     const el = $(sel);
@@ -1616,6 +1736,16 @@ function onMapClick(e) {
     showParselRedirect(lat, lon);
     return;
   }
+  if (pickMode === "measureMulti") {
+    addMeasurePoint(lat, lon);
+    return;
+  }
+  if (pickMode === "projectFrom") {
+    pickMode = null;
+    setModeBanner("");
+    openProjectionSheet({ lat, lon, name: null });
+    return;
+  }
   if (pickMode === "measure1") {
     measurePts = [{ lat, lon }];
     L.circleMarker([lat, lon], { radius: 6, color: "#e8b84a", fillOpacity: 1 }).addTo(tempLayer);
@@ -1646,7 +1776,13 @@ function onMapClick(e) {
         { color: "#4a9fd4", weight: 2, dashArray: "4 4" }
       ).addTo(tempLayer);
     }
-    setModeBanner(`${areaPts.length} köşe — Bitir ile tamamla`);
+    const extra =
+      areaPts.length >= 3
+        ? ` · ${fmtArea(polygonArea(areaPts))} · çevre ${fmtDist(perimeterLength(areaPts))}`
+        : areaPts.length === 2
+          ? ` · ${fmtDist(pathLength(areaPts))}`
+          : "";
+    setModeBanner(`${areaPts.length} köşe${extra} — Bitir ile tamamla`);
     return;
   }
 }
@@ -1678,6 +1814,155 @@ function finishMeasureLine(a, b) {
   measurePts = [];
 }
 
+/* —— Çok noktalı mesafe: Bitir'e basılana kadar nokta eklenir —— */
+
+function measureSegments(pts) {
+  const segs = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    segs.push({ dist: distanceM(a.lat, a.lon, b.lat, b.lon), mil: bearingMil(a.lat, a.lon, b.lat, b.lon) });
+  }
+  return segs;
+}
+
+function paintMeasure(layer, pts, name, color, live = false) {
+  const c = color || "#3d9a6a";
+  if (pts.length >= 2) {
+    L.polyline(
+      pts.map((p) => [p.lat, p.lon]),
+      { color: c, weight: 3, dashArray: live ? "6 4" : null }
+    ).addTo(layer);
+  }
+  pts.forEach((p, i) => {
+    L.circleMarker([p.lat, p.lon], {
+      radius: i === 0 || i === pts.length - 1 ? 6 : 4.5,
+      color: "#e8b84a",
+      fillColor: i === 0 ? "#3d9a6a" : "#1a2332",
+      fillOpacity: 1,
+      weight: 2,
+    }).addTo(layer);
+  });
+  if (pts.length === 2 && !live) {
+    const segs = measureSegments(pts);
+    labelLine(layer, pts[0], pts[1], segs[0].dist, segs[0].mil, name);
+    return;
+  }
+  const segs = measureSegments(pts);
+  let total = 0;
+  segs.forEach((s, i) => {
+    total += s.dist;
+    const m = mid(pts[i], pts[i + 1]);
+    addMapLabel(
+      layer,
+      m.lat,
+      m.lon,
+      `<span class="hl">${fmtDist(s.dist)}</span><br/>${s.mil} mil`,
+      true
+    );
+  });
+  if (pts.length >= 2) {
+    const last = pts[pts.length - 1];
+    const nameHtml = name ? `<span class="name">${escapeHtml(name)}</span>` : "";
+    addMapLabel(
+      layer,
+      last.lat,
+      last.lon,
+      `<div class="label-offset">${nameHtml}Toplam: <span class="hl">${fmtDist(total)}</span></div>`,
+      true
+    );
+  }
+}
+
+function syncMeasureBar() {
+  const bar = $("#measureBar");
+  if (!bar) return;
+  const on = pickMode === "measureMulti";
+  bar.hidden = !on;
+  if (!on) return;
+  const segs = measureSegments(measurePts);
+  const total = segs.reduce((t, s) => t + s.dist, 0);
+  $("#measureLive").textContent = `${measurePts.length} nokta · ${fmtDist(total)}`;
+  if (measurePts.length === 0) setModeBanner("Mesafe: 1. noktaya dokun (◎ = merkez)");
+  else if (measurePts.length === 1) setModeBanner("Sonraki noktaya dokun — Bitir ile tamamla");
+  else {
+    const last = segs[segs.length - 1];
+    setModeBanner(`Toplam ${fmtDist(total)} · son ${fmtDist(last.dist)} / ${last.mil} mil — Bitir`);
+  }
+}
+
+function redrawMultiMeasure() {
+  tempLayer.clearLayers();
+  paintMeasure(tempLayer, measurePts, "", "#3d9a6a", true);
+  syncMeasureBar();
+}
+
+function startMultiMeasure(initial = []) {
+  if (view3dActive()) return toast("Ölçüm için önce 3D’yi kapatın");
+  clearTemp();
+  measureKind = "measure";
+  activeTool = "measure";
+  highlightTool("measure");
+  measurePts = initial.map((p) => ({ lat: p.lat, lon: p.lon }));
+  pickMode = "measureMulti";
+  map.doubleClickZoom.disable();
+  redrawMultiMeasure();
+}
+
+function addMeasurePoint(lat, lon) {
+  measurePts.push({ lat, lon });
+  redrawMultiMeasure();
+}
+
+function undoMeasurePoint() {
+  if (!measurePts.length) return toast("Geri alınacak nokta yok");
+  measurePts.pop();
+  redrawMultiMeasure();
+}
+
+function cancelMultiMeasure() {
+  pickMode = null;
+  measurePts = [];
+  clearTemp();
+  syncMeasureBar();
+  setModeBanner("");
+  activeTool = null;
+  clearToolHighlight();
+  map.doubleClickZoom.enable();
+}
+
+function finishMultiMeasure() {
+  if (measurePts.length < 2) return toast("En az 2 nokta gerekli");
+  const pts = measurePts.map((p) => ({ ...p }));
+  pickMode = null;
+  measurePts = [];
+  syncMeasureBar();
+  map.doubleClickZoom.enable();
+  const name = $("#measureName").value.trim();
+  const segs = measureSegments(pts);
+  const total = segs.reduce((t, s) => t + s.dist, 0);
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  const straight = distanceM(a.lat, a.lon, b.lat, b.lon);
+  const mil = bearingMil(a.lat, a.lon, b.lat, b.lon);
+  clearTemp();
+  paintMeasure(tempLayer, pts, name, "#3d9a6a");
+  pendingShape = { type: "measure", pts, dist: total, mil, straight, name };
+  const rows = segs
+    .map((s, i) => `${i + 1}→${i + 2}: ${fmtDist(s.dist)} · ${s.mil} mil`)
+    .join("<br/>");
+  const html =
+    `<strong>Toplam mesafe:</strong> ${fmtDist(total)}<br/>` +
+    `<strong>Nokta:</strong> ${pts.length} · <strong>Bölüm:</strong> ${segs.length}<br/>` +
+    `<strong>Baş→Son düz hat:</strong> ${fmtDist(straight)} · ${mil} milyem<br/>` +
+    `<strong>Başlangıç:</strong> ${toMgrs(a.lat, a.lon)}<br/><strong>Bitiş:</strong> ${toMgrs(b.lat, b.lon)}` +
+    (segs.length > 1 ? `<div class="seg-list">${rows}</div>` : "");
+  showResult("Mesafe", html, name);
+  setModeBanner("");
+  activeTool = null;
+  clearToolHighlight();
+}
+
 function finishArea() {
   if (areaPts.length === 0) {
     toast("Önce Alan seçin");
@@ -1701,7 +1986,11 @@ function finishArea() {
   ).addTo(tempLayer);
   labelAreaShape(tempLayer, areaPts, area, "");
   pendingShape = { type: "area", pts: [...areaPts], area, color };
-  showResult("Alan", `<strong>Alan:</strong> ${fmtArea(area)}<br/><strong>Köşe:</strong> ${areaPts.length}`, "");
+  showResult(
+    "Alan",
+    `<strong>Alan:</strong> ${fmtArea(area)}<br/><strong>Çevre:</strong> ${fmtDist(perimeterLength(areaPts))}<br/><strong>Köşe:</strong> ${areaPts.length}`,
+    ""
+  );
   areaPts = [];
   setModeBanner("");
   activeTool = null;
@@ -1757,11 +2046,19 @@ function finishCurrentStroke() {
   drawStrokePts = [];
   drawLastPx = null;
   drawPrimaryId = null;
-  setModeBanner(
-    drawStrokes.length
-      ? `${drawStrokes.length} çizgi — Kaydet ile kaydedin`
-      : "Kalem: tek parmak çiz, iki parmak gez"
-  );
+  setModeBanner(drawBannerText());
+}
+
+function drawStrokesLength(strokes) {
+  let t = 0;
+  for (const s of strokes || []) t += pathLength(s);
+  return t;
+}
+
+function drawBannerText() {
+  if (!drawStrokes.length) return "Kalem: tek parmak çiz, iki parmak gez";
+  const live = drawing && drawStrokePts.length >= 2 ? pathLength(drawStrokePts) : 0;
+  return `${drawStrokes.length} çizgi · ${fmtDist(drawStrokesLength(drawStrokes) + live)} — Kaydet ile kaydedin`;
 }
 
 function appendDrawPoint(e) {
@@ -1778,6 +2075,10 @@ function appendDrawPoint(e) {
   drawLastPx = { x: px.x, y: px.y };
   drawStrokePts.push({ lat: ll.lat, lon: ll.lng });
   drawLine.addLatLng([ll.lat, ll.lng]);
+  if (drawStrokePts.length % 4 === 0) {
+    const cur = pathLength(drawStrokePts);
+    setModeBanner(`Bu çizgi ${fmtDist(cur)} · Toplam ${fmtDist(drawStrokesLength(drawStrokes) + cur)}`);
+  }
 }
 
 function onDrawStart(e) {
@@ -1861,11 +2162,7 @@ function onDrawPointerUp(e) {
     if (drawPointers.size === 0) {
       drawMultiTouch = false;
       map.dragging.disable();
-      setModeBanner(
-        drawStrokes.length
-          ? `${drawStrokes.length} çizgi — Kaydet ile kaydedin`
-          : "Kalem: tek parmak çiz, iki parmak gez"
-      );
+      setModeBanner(drawBannerText());
     }
     return;
   }
@@ -1879,7 +2176,7 @@ function undoDrawStroke() {
   if (!drawStrokes.length) return toast("Geri alınacak çizgi yok");
   drawStrokes.pop();
   redrawDrawTemp();
-  setModeBanner(drawStrokes.length ? `${drawStrokes.length} çizgi` : "Kalem: çizin");
+  setModeBanner(drawBannerText());
 }
 
 function clearDrawStrokes() {
@@ -1916,6 +2213,7 @@ function saveDrawStrokes() {
       type: "draw",
       name: name || "Çizim",
       strokes,
+      dist: drawStrokesLength(strokes),
       labelLat: midPt.lat,
       labelLon: midPt.lon,
       savedAt: new Date().toISOString(),
@@ -2130,12 +2428,14 @@ function renderSaved() {
             ).addTo(savedLayer);
           }
         }
-        if (d.name && d.labelLat != null) {
+        if (d.labelLat != null) {
+          const dl = d.dist ?? drawStrokesLength(d.strokes);
           addMapLabel(
             savedLayer,
             d.labelLat,
             d.labelLon,
-            `<span class="name">${escapeHtml(d.name)}</span>`
+            `${d.name ? `<span class="name">${escapeHtml(d.name)}</span>` : ""}Uzunluk: <span class="hl">${fmtDist(dl)}</span>`,
+            true
           );
         }
       } else if (d.pts?.length) {
@@ -2143,15 +2443,14 @@ function renderSaved() {
           d.pts.map((p) => [p.lat, p.lon]),
           { ...DRAW_LINE_OPTS, opacity: 0.9 }
         ).addTo(savedLayer);
-        if (d.name) {
-          const midPt = d.pts[Math.floor(d.pts.length / 2)];
-          addMapLabel(
-            savedLayer,
-            midPt.lat,
-            midPt.lon,
-            `<span class="name">${escapeHtml(d.name)}</span>`
-          );
-        }
+        const midPt = d.pts[Math.floor(d.pts.length / 2)];
+        addMapLabel(
+          savedLayer,
+          midPt.lat,
+          midPt.lon,
+          `${d.name ? `<span class="name">${escapeHtml(d.name)}</span>` : ""}Uzunluk: <span class="hl">${fmtDist(pathLength(d.pts))}</span>`,
+          true
+        );
       }
     }
   }
@@ -2184,7 +2483,9 @@ function addShapeToLayer(sh, layer) {
         { color: sh.color || "#e8b84a", weight: 3 }
       ).addTo(layer);
     }
-  } else if ((sh.type === "measure" || sh.type === "bearing") && sh.pts?.length === 2) {
+  } else if (sh.type === "measure" && sh.pts?.length >= 2) {
+    paintMeasure(layer, sh.pts, name, sh.color || "#3d9a6a");
+  } else if (sh.type === "bearing" && sh.pts?.length === 2) {
     L.polyline(
       [
         [sh.pts[0].lat, sh.pts[0].lon],
@@ -2259,6 +2560,7 @@ function renderLists() {
         </div>
         <button type="button" class="btn icon" data-vis-kind="point" data-vis-i="${i}" title="${vis ? "Gizle" : "Göster"}">${vis ? "👁" : "◌"}</button>
         <button type="button" class="btn icon" data-go-kind="point" data-go-i="${i}" title="Git">➤</button>
+        <button type="button" class="btn icon" data-nav-i="${i}" title="Hedefe git (canlı mesafe/istikamet)">🎯</button>
         <button type="button" class="btn icon" data-route-kind="point" data-route-i="${i}" title="Rota">🧭</button>
         <button type="button" class="btn icon" data-export-kind="point" data-export-i="${i}" title="Dışa aktar">⬇</button>
         <button type="button" class="btn icon danger" data-del-pt="${escapeHtml(p.id)}">🗑</button>
@@ -2275,6 +2577,7 @@ function renderLists() {
       name: s.name || s.type,
       sub: s.summary || s.type,
       editable: s.type === "circle" || s.type === "arc" || s.type === "area",
+      profile: !!shapeLinePts(s),
       color: s.color || "",
       hidden: !!s.hidden,
     })),
@@ -2282,8 +2585,9 @@ function renderLists() {
       kind: "draw",
       i,
       name: d.name || "Çizim",
-      sub: `${d.strokes?.length || 1} çizgi`,
+      sub: `${d.strokes?.length || 1} çizgi · ${fmtDist(d.dist ?? (d.strokes ? drawStrokesLength(d.strokes) : pathLength(d.pts)))}`,
       editable: false,
+      profile: !!shapeLinePts(d),
       color: "",
       hidden: !!d.hidden,
     })),
@@ -2307,6 +2611,7 @@ function renderLists() {
         <button type="button" class="btn icon" data-go-kind="${x.kind}" data-go-i="${x.i}" title="Git">➤</button>
         <button type="button" class="btn icon" data-route-kind="${x.kind}" data-route-i="${x.i}" title="Rota">🧭</button>
         <button type="button" class="btn icon" data-export-kind="${x.kind}" data-export-i="${x.i}" title="Dışa aktar">⬇</button>
+        ${x.profile ? `<button type="button" class="btn icon" data-prof-kind="${x.kind}" data-prof-i="${x.i}" title="Rakım profili">⛰</button>` : ""}
         ${x.editable ? `<button type="button" class="btn icon" data-edit-shape="${x.i}" title="Düzenle">✎</button>` : ""}
         <button type="button" class="btn icon danger" data-del-kind="${x.kind}" data-del-i="${x.i}">🗑</button>
       </li>`;
@@ -2399,27 +2704,92 @@ function goToItem(kind, index) {
   closeSheets();
 }
 
-async function refreshWeather() {
-  const c = lastGps || { lat: map.getCenter().lat, lon: map.getCenter().lng };
-  const lat = c.lat;
-  const lon = c.lon ?? c.lng;
-  toast("Hava alınıyor…");
-  const w = await getWeather(lat, lon);
+/** Rüzgar yönü hesapları: geldiği yön, estiği yön, milyem, Türkçe adı */
+function windInfo(w) {
+  if (!w || w.windDir == null) return null;
+  const from = ((w.windDir % 360) + 360) % 360;
+  const to = (from + 180) % 360;
+  return {
+    from,
+    to,
+    fromName: compassName(from),
+    toName: compassName(to),
+    fromMil: degToMil(from),
+    toMil: degToMil(to),
+    local: windNameTr(from),
+    speed: w.wind,
+    kmh: w.wind != null ? w.wind * 3.6 : null,
+    gust: w.gust,
+  };
+}
+
+function windText(w, short = false) {
+  const wi = windInfo(w);
+  if (!wi) return "—";
+  const gust = wi.gust != null ? ` (hamle ${wi.gust})` : "";
+  if (short) return `${wi.speed} m/s, ${wi.fromName} yönünden (${wi.local})`;
+  return (
+    `${wi.speed} m/s${gust} · ${wi.fromName} yönünden → ${wi.toName} yönüne esiyor · ` +
+    `${Math.round(wi.from)}° / ${wi.fromMil} mil · ${wi.local}`
+  );
+}
+
+function syncWindBadge() {
+  const badge = $("#windBadge");
+  if (!badge) return;
+  const wi = windInfo(lastWeather);
+  if (!wi) {
+    badge.hidden = true;
+    return;
+  }
+  badge.hidden = false;
+  let bearing = 0;
+  if (view3dActive()) bearing = map3d.getBearing() || 0;
+  else if (map && typeof map.getBearing === "function") bearing = map.getBearing() || 0;
+  $("#windArrow").style.transform = `rotate(${wi.to - bearing}deg)`;
+  $("#windText").textContent = `${wi.speed} m/s ${wi.fromName}`;
+  badge.title = windText(lastWeather);
+}
+
+function renderWeatherStrip(w) {
+  if (!w) return;
+  const sun = w.sunrise && w.sunset ? ` · ☀ ${w.sunrise}–${w.sunset}` : "";
+  $("#infoWeather").textContent = `${w.desc}, ${w.temp}°C, nem %${w.humidity}${sun}`;
+  $("#infoWind").textContent = windText(w);
+}
+
+async function refreshWeather(opts = {}) {
+  const c = getViewCenter();
+  if (!opts.quiet) toast("Hava alınıyor…");
+  const w = await getWeather(c.lat, c.lon);
   if (!w) {
     $("#infoWeather").textContent = navigator.onLine ? "alınamadı" : "çevrimdışı";
-    return toast("Hava alınamadı");
+    if (!opts.quiet) toast("Hava alınamadı");
+    return null;
   }
-  $("#infoWeather").textContent = `${w.desc}, ${w.temp}°C, nem %${w.humidity}, rüzgar ${w.wind} m/s`;
-  toast("Hava güncellendi");
+  lastWeather = w;
+  renderWeatherStrip(w);
+  syncWindBadge();
+  if (!opts.quiet) toast(`Rüzgar: ${windText(w, true)}`);
+  return w;
+}
+
+let weatherTimer = null;
+function scheduleWeather() {
+  clearTimeout(weatherTimer);
+  weatherTimer = setTimeout(() => refreshWeather({ quiet: true }), 1500);
 }
 
 function startGps() {
   if (!navigator.geolocation) return toast("Konum desteklenmiyor");
   navigator.geolocation.watchPosition(
     (pos) => {
-      const { latitude: lat, longitude: lon, accuracy: acc, altitude: alt } = pos.coords;
-      lastGps = { lat, lon, acc, alt };
+      const { latitude: lat, longitude: lon, accuracy: acc, altitude: alt, speed, heading } = pos.coords;
+      lastGps = { lat, lon, acc, alt, speed, heading, t: pos.timestamp || Date.now() };
       $("#infoAcc").textContent = acc != null ? `±${Math.round(acc)} m (GPS)` : "—";
+      renderGpsMotion();
+      updateNav();
+      sync3dGps();
       if (!gpsMarker) {
         gpsMarker = L.circleMarker([lat, lon], {
           radius: 8,
@@ -2439,7 +2809,7 @@ function startGps() {
         gpsAccuracy.setLatLng([lat, lon]);
         gpsAccuracy.setRadius(acc || 20);
       }
-      if (tracking) appendTrackPoint(lat, lon);
+      if (tracking) appendTrackPoint(lat, lon, { alt, t: lastGps.t });
     },
     (err) => toast("Konum: " + (err.message || "hata")),
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
@@ -2501,10 +2871,34 @@ function trackTotalDist() {
   return total;
 }
 
+function trackStats() {
+  const dist = trackTotalDist();
+  const t0 = trackTimes.find((t) => t != null);
+  const t1 = [...trackTimes].reverse().find((t) => t != null);
+  const duration = t0 != null && t1 != null ? (t1 - t0) / 1000 : 0;
+  let gain = 0;
+  let loss = 0;
+  let prev = null;
+  for (const a of trackAlts) {
+    if (a == null) continue;
+    if (prev != null) {
+      const d = a - prev;
+      if (d > 0) gain += d;
+      else loss -= d;
+    }
+    prev = a;
+  }
+  const avgKmh = duration > 0 ? (dist / duration) * 3.6 : null;
+  return { dist, duration, gain, loss, avgKmh };
+}
+
 function updateTrackLive() {
   const el = $("#trackLive");
   if (!el) return;
-  el.textContent = `İz · ${trackPts.length} nokta · ${fmtDist(trackTotalDist())}`;
+  const s = trackStats();
+  el.textContent =
+    `İz · ${fmtDist(s.dist)} · ${fmtDuration(s.duration)}` +
+    (s.avgKmh != null ? ` · ${s.avgKmh.toFixed(1)} km/s` : "");
 }
 
 function redrawTrackLine() {
@@ -2522,7 +2916,7 @@ function redrawTrackLine() {
   }
 }
 
-function appendTrackPoint(lat, lon) {
+function appendTrackPoint(lat, lon, meta = {}) {
   if (trackPts.length) {
     const last = trackPts[trackPts.length - 1];
     if (distanceM(last.lat, last.lon, lat, lon) < 4) {
@@ -2531,6 +2925,8 @@ function appendTrackPoint(lat, lon) {
     }
   }
   trackPts.push({ lat, lon });
+  trackTimes.push(meta.t ?? Date.now());
+  trackAlts.push(meta.alt ?? null);
   redrawTrackLine();
   updateTrackLive();
   map.setView([lat, lon], map.getZoom(), { animate: false });
@@ -2546,13 +2942,17 @@ function startTrack() {
 
   tracking = true;
   trackPts = [];
+  trackTimes = [];
+  trackAlts = [];
   trackLine = null;
   $("#trackBar").hidden = false;
   activeTool = "track";
   highlightTool("track");
   setModeBanner("İz takibi açık");
   updateTrackLive();
-  if (lastGps) appendTrackPoint(lastGps.lat, lastGps.lon);
+  if (lastGps) appendTrackPoint(lastGps.lat, lastGps.lon, { alt: lastGps.alt });
+  clearInterval(startTrack._timer);
+  startTrack._timer = setInterval(() => tracking && updateTrackLive(), 1000);
   requestWakeLock();
   toast("İz takibi başladı");
 }
@@ -2562,8 +2962,11 @@ function stopTrack(save) {
     finishTrackSave();
     return;
   }
+  clearInterval(startTrack._timer);
   tracking = false;
   trackPts = [];
+  trackTimes = [];
+  trackAlts = [];
   if (trackLine) {
     try {
       tempLayer.removeLayer(trackLine);
@@ -2582,9 +2985,15 @@ function stopTrack(save) {
 function finishTrackSave() {
   if (trackPts.length < 2) return toast("En az 2 nokta gerekli");
   const pts = trackPts.map((p) => ({ lat: p.lat, lon: p.lon }));
-  const dist = trackTotalDist();
+  const stats = trackStats();
+  const dist = stats.dist;
+  const times = trackTimes.slice();
+  const alts = trackAlts.slice();
+  clearInterval(startTrack._timer);
   tracking = false;
   trackPts = [];
+  trackTimes = [];
+  trackAlts = [];
   trackLine = null;
   $("#trackBar").hidden = true;
   activeTool = null;
@@ -2603,10 +3012,26 @@ function finishTrackSave() {
     `<span class="name">İz</span><span class="hl">${fmtDist(dist)}</span>`,
     true
   );
-  pendingShape = { type: "track", pts, dist, color: "#e85d4a" };
+  pendingShape = {
+    type: "track",
+    pts,
+    dist,
+    color: "#e85d4a",
+    times,
+    alts: alts.some((a) => a != null) ? alts : undefined,
+    duration: stats.duration,
+    avgKmh: stats.avgKmh,
+    gain: stats.gain,
+    loss: stats.loss,
+  };
   showResult(
     "İz",
-    `<strong>Mesafe:</strong> ${fmtDist(dist)}<br/><strong>Nokta:</strong> ${pts.length}`,
+    `<strong>Mesafe:</strong> ${fmtDist(dist)}<br/><strong>Süre:</strong> ${fmtDuration(stats.duration)}` +
+      (stats.avgKmh != null ? `<br/><strong>Ort. hız:</strong> ${stats.avgKmh.toFixed(1)} km/s` : "") +
+      (stats.gain || stats.loss
+        ? `<br/><strong>Tırmanış:</strong> +${Math.round(stats.gain)} m / −${Math.round(stats.loss)} m`
+        : "") +
+      `<br/><strong>Nokta:</strong> ${pts.length}`,
     "İz"
   );
   requestWakeLock();
@@ -2636,6 +3061,7 @@ function openQuickMenu({ lat, lon, name }) {
   if (mgrsEl) mgrsEl.textContent = mgrs;
   if (latEl) latEl.textContent = la;
   if (lonEl) lonEl.textContent = lo;
+  fillQuickCoords(Number(lat), Number(lon));
   openSheet("#sheetQuick");
 }
 
@@ -2861,6 +3287,381 @@ function mergeById(a, b) {
   return [...m.values()];
 }
 
+/* ===================== AlpineQuest tarzı ek özellikler ===================== */
+
+/* —— GPS hız / yön —— */
+function renderGpsMotion() {
+  const el = $("#infoMotion");
+  if (!el || !lastGps) return;
+  const parts = [];
+  if (lastGps.speed != null && Number.isFinite(lastGps.speed)) parts.push(`${(lastGps.speed * 3.6).toFixed(1)} km/s`);
+  if (lastGps.heading != null && Number.isFinite(lastGps.heading) && lastGps.speed > 0.5) {
+    parts.push(`${Math.round(lastGps.heading)}° ${compassName(lastGps.heading)} / ${degToMil(lastGps.heading)} mil`);
+  }
+  if (lastGps.alt != null && Number.isFinite(lastGps.alt)) parts.push(`GPS rakım ${Math.round(lastGps.alt)} m`);
+  el.textContent = parts.length ? parts.join(" · ") : "—";
+  $("#rowMotion")?.classList.toggle("hidden", !parts.length);
+}
+
+/* —— Hedefe git (navigasyon) —— */
+function startNav(target) {
+  navTarget = { lat: target.lat, lon: target.lon, name: target.name || toMgrs(target.lat, target.lon) };
+  closeSheets();
+  $("#navBar").hidden = false;
+  updateNav();
+  if (!lastGps) toast("Konum bekleniyor…");
+}
+
+function stopNav() {
+  navTarget = null;
+  navLayer?.clearLayers();
+  $("#navBar").hidden = true;
+  sync3dOverlays();
+}
+
+function updateNav() {
+  if (!navTarget) return;
+  if (!navLayer) navLayer = L.layerGroup().addTo(map);
+  navLayer.clearLayers();
+  L.circleMarker([navTarget.lat, navTarget.lon], {
+    radius: 9,
+    color: "#e85d4a",
+    fillColor: "#fff",
+    fillOpacity: 1,
+    weight: 4,
+  }).addTo(navLayer);
+  const el = $("#navLive");
+  if (!lastGps) {
+    el.textContent = `Hedef ${navTarget.name} · konum bekleniyor`;
+    return;
+  }
+  const d = distanceM(lastGps.lat, lastGps.lon, navTarget.lat, navTarget.lon);
+  const deg = bearingDeg(lastGps.lat, lastGps.lon, navTarget.lat, navTarget.lon);
+  const mil = degToMil(deg);
+  L.polyline(
+    [
+      [lastGps.lat, lastGps.lon],
+      [navTarget.lat, navTarget.lon],
+    ],
+    { color: "#e85d4a", weight: 3, dashArray: "8 6" }
+  ).addTo(navLayer);
+  let eta = "";
+  if (lastGps.speed > 0.5) eta = ` · ~${fmtDuration(d / lastGps.speed)}`;
+  // Yön oku: gidiş yönüne (GPS rotası ya da pusula) göre hedef ne tarafta
+  const facing = lastGps.speed > 0.5 && Number.isFinite(lastGps.heading) ? lastGps.heading : deviceHeading;
+  const arrow = $("#navArrow");
+  if (arrow) arrow.style.transform = `rotate(${facing != null ? deg - facing : deg}deg)`;
+  el.textContent = `${navTarget.name}: ${fmtDist(d)} · ${mil} mil (${Math.round(deg)}° ${compassName(deg)})${eta}`;
+  if (d < 15 && !updateNav._arrived) {
+    updateNav._arrived = true;
+    toast("Hedefe varıldı", 4000);
+    navigator.vibrate?.([200, 100, 200]);
+  } else if (d > 30) updateNav._arrived = false;
+}
+
+/* —— Pusula —— */
+function onOrientation(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;
+  else if (e.absolute && typeof e.alpha === "number") h = 360 - e.alpha;
+  if (h == null) return;
+  const so = screen.orientation?.angle || window.orientation || 0;
+  deviceHeading = (((h + so) % 360) + 360) % 360;
+  const el = $("#infoCompass");
+  if (el) el.textContent = `${Math.round(deviceHeading)}° ${compassName(deviceHeading)} / ${degToMil(deviceHeading)} mil`;
+  $("#rowCompass")?.classList.remove("hidden");
+  if (compassFollow) {
+    const now = Date.now();
+    if (now - (onOrientation._t || 0) > 120) {
+      onOrientation._t = now;
+      if (view3dActive()) map3d.setBearing(deviceHeading);
+      else if (typeof map.setBearing === "function" && Math.abs((map.getBearing() || 0) - deviceHeading) > 1) {
+        map.setBearing(deviceHeading);
+      }
+    }
+  }
+  if (navTarget) updateNav();
+}
+
+async function startCompass(follow) {
+  try {
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== "granted") return toast("Pusula izni verilmedi");
+    }
+  } catch (_) {}
+  if (!startCompass._on) {
+    startCompass._on = true;
+    if ("ondeviceorientationabsolute" in window) window.addEventListener("deviceorientationabsolute", onOrientation);
+    else window.addEventListener("deviceorientation", onOrientation);
+  }
+  if (follow != null) {
+    compassFollow = follow;
+    $("#btnCompassFollow")?.classList.toggle("active", compassFollow);
+    toast(compassFollow ? "Pusula modu: harita yönünüze döner" : "Pusula modu kapalı");
+    if (!compassFollow) resetNorth();
+  }
+  setTimeout(() => {
+    if (deviceHeading == null) {
+      $("#infoCompass").textContent = "sensör yok";
+      $("#rowCompass")?.classList.remove("hidden");
+    }
+  }, 2500);
+}
+
+/* —— MGRS / UTM ızgara —— */
+function syncGrid() {
+  if (!map) return;
+  if (!gridLayer) gridLayer = L.layerGroup().addTo(map);
+  gridLayer.clearLayers();
+  if (!state.settings.grid) return;
+  const z = map.getZoom();
+  let step;
+  if (z >= 13) step = 1000;
+  else if (z >= 10) step = 10000;
+  else if (z >= 7) step = 100000;
+  else return;
+  const c = map.getCenter();
+  const zone = utmZoneFor(c.lat, c.lng);
+  const hemi = c.lat >= 0 ? "N" : "S";
+  const b = map.getBounds().pad(0.6);
+  const corners = [b.getNorthWest(), b.getNorthEast(), b.getSouthWest(), b.getSouthEast()].map((p) =>
+    toUtm(p.lat, p.lng, zone)
+  );
+  const minE = Math.floor(Math.min(...corners.map((u) => u.easting)) / step) * step;
+  const maxE = Math.ceil(Math.max(...corners.map((u) => u.easting)) / step) * step;
+  const minN = Math.floor(Math.min(...corners.map((u) => u.northing)) / step) * step;
+  const maxN = Math.ceil(Math.max(...corners.map((u) => u.northing)) / step) * step;
+  if ((maxE - minE) / step > 120 || (maxN - minN) / step > 120) return;
+  const cu = toUtm(c.lat, c.lng, zone);
+  const opts = { color: "#ffffff", weight: 1, opacity: 0.6, interactive: false };
+  const fmtNum = (v) => (step === 1000 ? String(Math.floor(v / 1000) % 100).padStart(2, "0") : step === 10000 ? String(Math.floor(v / 10000) % 10) : `${Math.round(v / 1000)}k`);
+  const samples = 12;
+  for (let e = minE; e <= maxE; e += step) {
+    const pts = [];
+    for (let i = 0; i <= samples; i++) {
+      const p = fromUtm(zone, hemi, e, minN + ((maxN - minN) * i) / samples);
+      pts.push([p.lat, p.lon]);
+    }
+    L.polyline(pts, opts).addTo(gridLayer);
+    const lp = fromUtm(zone, hemi, e, Math.round(cu.northing / step) * step + step / 2);
+    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(e)}</span>`);
+  }
+  for (let n = minN; n <= maxN; n += step) {
+    const pts = [];
+    for (let i = 0; i <= samples; i++) {
+      const p = fromUtm(zone, hemi, minE + ((maxE - minE) * i) / samples, n);
+      pts.push([p.lat, p.lon]);
+    }
+    L.polyline(pts, opts).addTo(gridLayer);
+    const lp = fromUtm(zone, hemi, Math.round(cu.easting / step) * step + step / 2, n);
+    addMapLabel(gridLayer, lp.lat, lp.lon, `<span class="grid-num">${fmtNum(n)}</span>`);
+  }
+}
+
+function toggleGrid() {
+  state.settings.grid = !state.settings.grid;
+  syncGrid();
+  syncLayerUi();
+  persist();
+  toast(state.settings.grid ? "MGRS ızgara açık (1 km / 10 km)" : "Izgara kapalı");
+}
+
+/* —— Nokta projeksiyonu (istikamet + mesafe ile yeni nokta) —— */
+let projectionFrom = null;
+function openProjectionSheet(from) {
+  projectionFrom = from;
+  $("#projFrom").textContent = `${from.name ? from.name + " · " : ""}${toMgrs(from.lat, from.lon)}`;
+  $("#projName").value = "";
+  openSheet("#sheetProjection");
+}
+
+function doProjection(save) {
+  if (!projectionFrom) return;
+  const mil = Number($("#projMil").value);
+  const dist = Number($("#projDist").value);
+  if (!Number.isFinite(mil) || !Number.isFinite(dist) || dist <= 0) return toast("İstikamet ve mesafe girin");
+  const p = destination(projectionFrom.lat, projectionFrom.lon, mil, dist);
+  clearTemp();
+  L.polyline(
+    [
+      [projectionFrom.lat, projectionFrom.lon],
+      [p.lat, p.lon],
+    ],
+    { color: "#9b59b6", weight: 3, dashArray: "6 4" }
+  ).addTo(tempLayer);
+  labelLine(tempLayer, projectionFrom, p, dist, Math.round(mil), "");
+  $("#projResult").innerHTML = `<strong>Yeni nokta:</strong> ${toMgrs(p.lat, p.lon)}<br/>${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`;
+  if (save) {
+    savePointAt(p.lat, p.lon, $("#projName").value.trim() || `Proj ${Math.round(mil)}/${Math.round(dist)}`);
+    closeSheets();
+  } else {
+    map.fitBounds(
+      L.latLngBounds([projectionFrom.lat, projectionFrom.lon], [p.lat, p.lon]).pad(0.3),
+      { maxZoom: 16 }
+    );
+  }
+}
+
+/* —— Rakım profili —— */
+function resamplePath(pts, maxSamples = 160) {
+  const total = pathLength(pts);
+  if (total === 0) return { samples: pts.slice(0, 1), dists: [0], total };
+  const n = Math.max(20, Math.min(maxSamples, Math.ceil(total / 20)));
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distanceM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon));
+  const samples = [];
+  const dists = [];
+  let j = 1;
+  for (let k = 0; k <= n; k++) {
+    const d = (total * k) / n;
+    while (j < pts.length - 1 && cum[j] < d) j++;
+    const seg = cum[j] - cum[j - 1] || 1;
+    const t = Math.min(1, Math.max(0, (d - cum[j - 1]) / seg));
+    samples.push({
+      lat: pts[j - 1].lat + (pts[j].lat - pts[j - 1].lat) * t,
+      lon: pts[j - 1].lon + (pts[j].lon - pts[j - 1].lon) * t,
+    });
+    dists.push(d);
+  }
+  return { samples, dists, total };
+}
+
+function drawProfileChart() {
+  const cv = $("#profileCanvas");
+  if (!cv || !profileData) return;
+  const { dists, elevs, total } = profileData;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 320;
+  const h = cv.clientHeight || 180;
+  cv.width = w * dpr;
+  cv.height = h * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 44, r: 8, t: 10, b: 22 };
+  const min = Math.min(...elevs);
+  const max = Math.max(...elevs);
+  const span = Math.max(10, max - min);
+  const lo = min - span * 0.08;
+  const hi = max + span * 0.08;
+  const X = (d) => pad.l + ((w - pad.l - pad.r) * d) / (total || 1);
+  const Y = (e) => pad.t + ((h - pad.t - pad.b) * (hi - e)) / (hi - lo);
+  ctx.strokeStyle = "#2e3d52";
+  ctx.fillStyle = "#8a9bb0";
+  ctx.font = "10px system-ui, sans-serif";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const e = lo + ((hi - lo) * i) / 4;
+    const y = Y(e);
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(w - pad.r, y);
+    ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${Math.round(e)} m`, pad.l - 4, y);
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (let i = 0; i <= 4; i++) {
+    const d = (total * i) / 4;
+    ctx.fillText(fmtDist(d).replace(".0 m", " m"), X(d), h - pad.b + 5);
+  }
+  ctx.beginPath();
+  elevs.forEach((e, i) => (i ? ctx.lineTo(X(dists[i]), Y(e)) : ctx.moveTo(X(dists[i]), Y(e))));
+  ctx.lineTo(X(total), h - pad.b);
+  ctx.lineTo(X(0), h - pad.b);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(61,154,106,0.3)";
+  ctx.fill();
+  ctx.beginPath();
+  elevs.forEach((e, i) => (i ? ctx.lineTo(X(dists[i]), Y(e)) : ctx.moveTo(X(dists[i]), Y(e))));
+  ctx.strokeStyle = "#3d9a6a";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+async function showProfile(pts, title) {
+  if (!pts || pts.length < 2) return toast("Profil için hat gerekli");
+  if (!navigator.onLine) return toast("Profil için internet gerekli");
+  $("#profileTitle").textContent = `Rakım profili · ${title || ""}`;
+  $("#profileStats").textContent = "Rakımlar alınıyor…";
+  profileData = null;
+  openSheet("#sheetProfile");
+  const { samples, dists, total } = resamplePath(pts);
+  const elevs = await getElevationProfile(samples);
+  if (!elevs) {
+    $("#profileStats").textContent = "Rakım verisi alınamadı";
+    return;
+  }
+  let gain = 0;
+  let loss = 0;
+  let maxSlope = 0;
+  for (let i = 1; i < elevs.length; i++) {
+    const d = elevs[i] - elevs[i - 1];
+    if (d > 0) gain += d;
+    else loss -= d;
+    const run = dists[i] - dists[i - 1];
+    if (run > 0) maxSlope = Math.max(maxSlope, Math.abs(d / run) * 100);
+  }
+  profileData = { dists, elevs, total };
+  const min = Math.min(...elevs);
+  const max = Math.max(...elevs);
+  $("#profileStats").innerHTML =
+    `<strong>Uzunluk:</strong> ${fmtDist(total)} · <strong>Başlangıç</strong> ${Math.round(elevs[0])} m → <strong>Bitiş</strong> ${Math.round(elevs[elevs.length - 1])} m<br/>` +
+    `<strong>En düşük</strong> ${Math.round(min)} m · <strong>En yüksek</strong> ${Math.round(max)} m<br/>` +
+    `<strong>Tırmanış</strong> +${Math.round(gain)} m · <strong>İniş</strong> −${Math.round(loss)} m · <strong>Maks. eğim</strong> %${maxSlope.toFixed(0)}`;
+  requestAnimationFrame(drawProfileChart);
+}
+
+function shapeLinePts(sh) {
+  if (!sh) return null;
+  if (sh.strokes?.length) return sh.strokes.reduce((a, b) => (b.length > a.length ? b : a), sh.strokes[0]);
+  if (sh.type === "area" || sh.type === "parsel") return sh.pts?.length ? [...sh.pts, sh.pts[0]] : null;
+  if (sh.type === "circle") return null;
+  if (sh.type === "arc" && sh.center) return [sh.center, destination(sh.center.lat, sh.center.lon, sh.mainMil, sh.dist)];
+  return sh.pts?.length >= 2 ? sh.pts : null;
+}
+
+/* —— GPX / KML —— */
+function downloadText(filename, text, mime) {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  toast(`Dosya indirildi: ${a.download}`);
+}
+
+function exportGeo(kind) {
+  if (!state.points.length && !state.shapes.length && !state.drawings.length) return toast("Dışa aktarılacak veri yok");
+  if (kind === "gpx") downloadText(`MKSI-${dateStamp()}.gpx`, toGpx(state), "application/gpx+xml");
+  else downloadText(`MKSI-${dateStamp()}.kml`, toKml(state), "application/vnd.google-earth.kml+xml");
+}
+
+/* —— Hızlı menü koordinat biçimleri —— */
+function fillQuickCoords(lat, lon) {
+  const dms = $("#quickDms");
+  const utm = $("#quickUtm");
+  if (dms) dms.textContent = `${toDms(lat, true)} ${toDms(lon, false)}`;
+  if (utm) utm.textContent = `UTM ${fmtUtm(lat, lon)}`;
+  const info = $("#quickInfo");
+  if (info) {
+    let txt = "";
+    if (lastGps) {
+      const d = distanceM(lastGps.lat, lastGps.lon, lat, lon);
+      const m = bearingMil(lastGps.lat, lastGps.lon, lat, lon);
+      txt = `Konumumdan: ${fmtDist(d)} · ${m} mil`;
+    }
+    info.textContent = txt;
+  }
+}
+
 function bindUi() {
   $("#btnLocate").addEventListener("click", goToLocation);
   $("#btnQuickGo")?.addEventListener("click", openQuickGoSheet);
@@ -2923,6 +3724,8 @@ function bindUi() {
     b.addEventListener("click", () => {
       const t = b.dataset.tool;
       if (t === "finishArea") {
+        if (pickMode === "measureMulti") return finishMultiMeasure();
+        if (activeTool === "draw" && drawStrokes.length) return saveDrawStrokes();
         setTool("finishArea");
         return;
       }
@@ -2947,14 +3750,8 @@ function bindUi() {
     if (!quickPoint) return;
     const { lat, lon } = quickPoint;
     closeSheets();
-    measureKind = "measure";
-    activeTool = "measure";
-    highlightTool("measure");
-    clearTemp();
-    measurePts = [{ lat, lon }];
-    L.circleMarker([lat, lon], { radius: 6, color: "#e8b84a", fillOpacity: 1 }).addTo(tempLayer);
-    pickMode = "measure2";
-    setModeBanner("2. noktaya dokun veya ◎");
+    $("#measureName").value = "";
+    startMultiMeasure([{ lat, lon }]);
   });
   $("#btnQuickBearing")?.addEventListener("click", () => {
     if (view3dActive()) return toast("Çizim için önce 3D’yi kapatın");
@@ -3014,6 +3811,55 @@ function bindUi() {
     closeSheets();
     refreshWeather();
   });
+  $("#btnQuickNav")?.addEventListener("click", () => {
+    if (!quickPoint) return;
+    startNav(quickPoint);
+  });
+  $("#btnQuickProject")?.addEventListener("click", () => {
+    if (!quickPoint) return;
+    if (view3dActive()) return toast("Önce 3D’yi kapatın");
+    openProjectionSheet(quickPoint);
+  });
+  $("#quickDms")?.addEventListener("click", () => copyText($("#quickDms").textContent));
+  $("#quickUtm")?.addEventListener("click", () => copyText($("#quickUtm").textContent.replace(/^UTM /, "")));
+
+  // Çok noktalı ölçüm çubuğu
+  $("#btnMeasureUndo")?.addEventListener("click", undoMeasurePoint);
+  $("#btnMeasureCancel")?.addEventListener("click", cancelMultiMeasure);
+  $("#btnMeasureFinish")?.addEventListener("click", finishMultiMeasure);
+  $("#btnMeasureCenter")?.addEventListener("click", () => {
+    const c = map.getCenter();
+    addMeasurePoint(c.lat, c.lng);
+  });
+
+  // Navigasyon
+  $("#btnNavStop")?.addEventListener("click", stopNav);
+
+  // Pusula / ızgara
+  $("#btnCompass")?.addEventListener("click", () => startCompass(null).then(() => toast("Pusula açıldı")));
+  $("#btnCompassFollow")?.addEventListener("click", () => startCompass(!compassFollow));
+  $("#btnGrid")?.addEventListener("click", toggleGrid);
+
+  // Projeksiyon
+  $("#btnProjPreview")?.addEventListener("click", () => doProjection(false));
+  $("#btnProjSave")?.addEventListener("click", () => doProjection(true));
+
+  // Profil
+  $("#btnResultProfile")?.addEventListener("click", () => {
+    const pts = shapeLinePts(pendingShape);
+    if (!pts) return toast("Bu şekil için profil yok");
+    showProfile(pts, pendingShape.name || defaultLabel(pendingShape));
+  });
+  window.addEventListener("resize", () => profileData && drawProfileChart());
+
+  // GPX / KML
+  $("#btnExportGpx")?.addEventListener("click", () => exportGeo("gpx"));
+  $("#btnExportKml")?.addEventListener("click", () => exportGeo("kml"));
+
+  // Rüzgar rozeti
+  $("#windBadge")?.addEventListener("click", () => {
+    if (lastWeather) toast(`Rüzgar: ${windText(lastWeather)}`, 5000);
+  });
 
   $("#measureMode").addEventListener("change", () => {
     $("#measureSavedFields").classList.toggle("hidden", $("#measureMode").value !== "saved");
@@ -3031,6 +3877,15 @@ function bindUi() {
       const b = getPointById($("#measureTo").value);
       if (!a || !b) return toast("İki kayıtlı nokta seçin");
       finishMeasureLine({ lat: a.lat, lon: a.lon }, { lat: b.lat, lon: b.lon });
+      return;
+    }
+    if (mode === "gps-map" && measureKind === "measure") {
+      if (!lastGps) return toast("Konum yok");
+      startMultiMeasure([lastGps]);
+      return;
+    }
+    if (mode === "map" && measureKind === "measure") {
+      startMultiMeasure([]);
       return;
     }
     if (mode === "gps-map") {
@@ -3189,7 +4044,10 @@ function bindUi() {
     if (sh.type === "circle") sh.summary = `r=${sh.radius}m · ${fmtArea(sh.area)}`;
     else if (sh.type === "arc") sh.summary = `${sh.mainMil} · ${sh.dist}m`;
     else if (sh.type === "area") sh.summary = fmtArea(sh.area);
-    else if (sh.type === "track") sh.summary = fmtDist(sh.dist);
+    else if (sh.type === "track")
+      sh.summary = fmtDist(sh.dist) + (sh.duration ? ` · ${fmtDuration(sh.duration)}` : "");
+    else if (sh.type === "measure" && sh.pts?.length > 2)
+      sh.summary = `Toplam ${fmtDist(sh.dist)} · ${sh.pts.length} nokta`;
     else if (sh.type === "parsel") sh.summary = sh.summary || sh.ozet || "Parsel";
     else if (sh.dist != null) sh.summary = `${fmtDist(sh.dist)} · ${sh.mil} milyem`;
     state.shapes.push(sh);
@@ -3258,6 +4116,19 @@ function bindUi() {
   });
 
   async function applyImportText(text) {
+    const geo = parseGeoText(text);
+    if (geo) {
+      state.points = state.points.concat(geo.points);
+      state.shapes = state.shapes.concat(geo.shapes);
+      await persist();
+      renderSaved();
+      toast(`İçe aktarıldı: ${geo.points.length} nokta, ${geo.shapes.length} hat/alan`);
+      const all = [...geo.points, ...geo.shapes.flatMap((s) => s.pts || [])];
+      if (all.length) {
+        map.fitBounds(L.latLngBounds(all.map((p) => [p.lat, p.lon])).pad(0.2), { maxZoom: 16 });
+      }
+      return;
+    }
     const data = parseImport(text);
     if (data.points.length) state.points = mergeById(state.points, data.points);
     if (data.shapes.length) state.shapes = state.shapes.concat(data.shapes);
@@ -3296,6 +4167,12 @@ function bindUi() {
     const route = e.target.closest("[data-route-kind]");
     const exp = e.target.closest("[data-export-kind]");
     const go = e.target.closest("[data-go-kind]");
+    const nav = e.target.closest("[data-nav-i]");
+    if (nav) {
+      const p = state.points[Number(nav.dataset.navI)];
+      if (p) startNav(p);
+      return;
+    }
     if (del) {
       state.points = state.points.filter((x) => x.id !== del.dataset.delPt);
       persist();
@@ -3334,6 +4211,14 @@ function bindUi() {
     const exp = e.target.closest("[data-export-kind]");
     const go = e.target.closest("[data-go-kind]");
     const edit = e.target.closest("[data-edit-shape]");
+    const prof = e.target.closest("[data-prof-kind]");
+    if (prof) {
+      const i = Number(prof.dataset.profI);
+      const item = prof.dataset.profKind === "shape" ? state.shapes[i] : state.drawings[i];
+      const pts = shapeLinePts(item);
+      if (pts) showProfile(pts, item.name || "");
+      return;
+    }
     if (del) {
       const i = Number(del.dataset.delI);
       if (del.dataset.delKind === "shape") state.shapes.splice(i, 1);
@@ -3425,6 +4310,10 @@ async function boot() {
   requestWakeLock();
   const c = map.getCenter();
   updateInfo(c.lat, c.lng, { fromMap: true });
+  window.mksiMap = map;
+  syncLayerUi();
+  syncGrid();
+  refreshWeather({ quiet: true });
   if (state.settings.view3d) {
     // Harita hazır olduktan sonra 3D aç
     setTimeout(() => enable3dView(), 200);
